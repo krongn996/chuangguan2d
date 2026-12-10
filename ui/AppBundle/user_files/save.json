@@ -24,12 +24,12 @@
   ],
   "chapter": 1,
   "levelIndex": 7,
-  "coinCount": 356311,
+  "coinCount": 417099,
   "diamondCount": 0,
   "crystalCount": 1,
   "playerAttack": 2743,
   "playerMaxHp": 13715,
-  "playerHp": 10695,
+  "playerHp": 12373,
   "enhanceGuideDone": true,
   "levelLocked": true,
   "maxUnlockedLevel": 9,
@@ -59,8 +59,8 @@
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10002": 67,
-    "10003": 57,
-    "10001": 77
+    "10002": 83,
+    "10003": 72,
+    "10001": 83
   }
 }

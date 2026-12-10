@@ -764,7 +764,21 @@ public sealed class CanvasGame : IGameClass
             ResetPlayer();
         }
         // 确保加载到存档记录的关卡；新档则从零开始。
-        LoadLevel(hasSave ? Math.Clamp(levelIndex, 0, TutorialLevelCount - 1) : 0);
+        // 第 0 章范围是 0~TutorialLevelCount-1，第 1 章及以后 levelIndex 无上限（按当前关卡表动态生成）。
+        if (!hasSave)
+        {
+            chapter = 0;
+            levelIndex = 0;
+        }
+        else if (chapter == 0)
+        {
+            levelIndex = Math.Clamp(levelIndex, 0, TutorialLevelCount - 1);
+        }
+        else
+        {
+            levelIndex = Math.Max(0, levelIndex);
+        }
+        LoadLevel(levelIndex);
         // 开局引导：有存档且已过教程关的直接进入战斗；否则停在引导。
         phase = hasSave && chapter > 0 ? Phase.Idle
              : hasSave && chapter == 0 && levelIndex >= TutorialLevelCount ? Phase.Idle
@@ -799,9 +813,15 @@ public sealed class CanvasGame : IGameClass
 
     private static void LoadLevel(int index)
     {
+        var prevLevel = (chapter, levelIndex);
         levelIndex = chapter == 0
             ? Math.Clamp(index, 0, TutorialLevelCount - 1)
             : Math.Max(0, index);
+        // 切关（选关箭头、通关前进、锁定换关）后立即存档，防止意外关闭丢进度。
+        if ((chapter, levelIndex) != prevLevel)
+        {
+            TrySave();
+        }
         // 到达过的关卡视为已解锁，可用箭头选关。
         maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex);
         monsters.Clear();
