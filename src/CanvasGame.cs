@@ -126,11 +126,27 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image PlayerImage003 = new("image/pic/people/zj003.png");
     private static readonly GameCore.ResourceType.Image PlayerImage004 = new("image/pic/people/zj004.png");
     private static readonly GameCore.ResourceType.Image MagicGirlImage = new("image/pic/people/mf001.png");
-    // 可切换的主角形象；默认使用 002。
-    private static readonly GameCore.ResourceType.Image[] PlayerImages =
+    // 皮肤定义：id、展示名称、图片、解锁条件类型、解锁条件值（通关关卡序号等）。
+    private sealed class AvatarDef
     {
-        PlayerImage001, PlayerImage002, PlayerImage003, PlayerImage004,
+        public int Id { get; init; }
+        public string DisplayName { get; init; } = "";
+        public required GameCore.ResourceType.Image Image { get; init; }
+        // 解锁条件：0=默认解锁；1=通关指定关卡（levelClearRequirement 为 章节*100+关卡序号，如 108=1-8）。
+        public int UnlockType { get; init; }
+        public int UnlockArg { get; init; }
+    }
+    // 5 个可选皮肤：4 主角默认解锁 + 魔法少女通关 1-8 解锁。
+    private static readonly AvatarDef[] AvatarList =
+    {
+        new() { Id = 0, DisplayName = "形象1", Image = PlayerImage001, UnlockType = 0 },
+        new() { Id = 1, DisplayName = "形象2", Image = PlayerImage002, UnlockType = 0 },
+        new() { Id = 2, DisplayName = "形象3", Image = PlayerImage003, UnlockType = 0 },
+        new() { Id = 3, DisplayName = "形象4", Image = PlayerImage004, UnlockType = 0 },
+        new() { Id = 4, DisplayName = "魔法少女", Image = MagicGirlImage, UnlockType = 1, UnlockArg = 108 },
     };
+    // 兼容旧引用：PlayerImages 等价于 AvatarList.Select(a => a.Image)。
+    private static readonly GameCore.ResourceType.Image[] PlayerImages = AvatarList.Select(a => a.Image).ToArray();
     private static readonly GameCore.ResourceType.Image GrassImage = new("image/pic/common/zc.png");
     private static readonly GameCore.ResourceType.Image StoneImage = new("image/pic/common/st.png");
     private static readonly GameCore.ResourceType.Image ChestImage = new("image/pic/common/bx.png");
@@ -143,6 +159,7 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image MapIcon = new("image/pic/common/map.png");
     private static readonly GameCore.ResourceType.Image UnlockIcon = new("image/pic/common/unlock.png");
     private static readonly GameCore.ResourceType.Image LockIcon = new("image/pic/common/lock.png");
+    private static readonly GameCore.ResourceType.Image Lock2Icon = new("image/pic/common/lock2.png");
     private static readonly GameCore.ResourceType.Image ArrowLeftIcon = new("image/pic/common/jtz.png");
     private static readonly GameCore.ResourceType.Image ArrowRightIcon = new("image/pic/common/jty.png");
     private static readonly GameCore.ResourceType.Image DiamondImage = new("image/pic/common/diamond.png");
@@ -314,12 +331,12 @@ public sealed class CanvasGame : IGameClass
     private const float WeaponDragThreshold = 18f;
 
     // —— 形象选择弹窗（个人信息里点击主角立绘打开）——
-    private const float AvatarPickerWidth = 760f;
-    private const float AvatarPickerHeight = 420f;
+    private const float AvatarPickerWidth = 960f;
+    private const float AvatarPickerHeight = 440f;
     private const float AvatarPickerX = (DesignWidth - AvatarPickerWidth) / 2f;
     private const float AvatarPickerY = 720f;
     private const float AvatarPickerSlotSize = 150f;
-    private const float AvatarPickerSlotGap = 28f;
+    private const float AvatarPickerSlotGap = 22f;
 
     // —— 增幅面板：纵向 5 行 × 3 列布局 ——
     private const float AmplifyPanelX = 90f;
@@ -561,6 +578,10 @@ public sealed class CanvasGame : IGameClass
     private static int playerAttack = BasePlayerAttack;
     // 当前主角形象索引：默认 002（索引 1），可在角色信息弹窗中点击立绘切换。
     private static int playerImageIndex = 1;
+    // 已解锁的皮肤 id 集合。默认解锁 4 主角形象。
+    private static readonly HashSet<int> unlockedAvatarIds = new() { 0, 1, 2, 3 };
+    // 已通关的关卡标识集合（格式：章节*100 + 关卡序号）。用于解锁条件判断和存档。
+    private static readonly HashSet<int> clearedLevelFlags = new();
     private static RewardKind rewardKind;
     // 本次宝箱奖励附带的金币数量（0 表示没有金币）。
     private static long rewardCoins;
@@ -693,10 +714,18 @@ public sealed class CanvasGame : IGameClass
         }
 
         LoadFont();
-        ResetPlayer();
-        LoadLevel(0);
-        // 开局先停在引导，点击后再开始战斗。
-        phase = Phase.IntroGuide;
+        // 尝试读档；失败则开新档。
+        var hasSave = TryLoad();
+        if (!hasSave)
+        {
+            ResetPlayer();
+        }
+        // 确保加载到存档记录的关卡；新档则从零开始。
+        LoadLevel(hasSave ? Math.Clamp(levelIndex, 0, TutorialLevelCount - 1) : 0);
+        // 开局引导：有存档且已过教程关的直接进入战斗；否则停在引导。
+        phase = hasSave && chapter > 0 ? Phase.Idle
+             : hasSave && chapter == 0 && levelIndex >= TutorialLevelCount ? Phase.Idle
+             : Phase.IntroGuide;
 
         canvas.CoordinateMode = CanvasCoordinateMode.DesignResolution;
         canvas.AutoUpdateResolutionOnResize = true;
@@ -967,6 +996,7 @@ public sealed class CanvasGame : IGameClass
         coinCount += amount;
         coinGainAmount = amount;
         coinGainShownMs = Environment.TickCount64;
+        TrySave();
     }
 
     /// <summary>
@@ -978,8 +1008,12 @@ public sealed class CanvasGame : IGameClass
         // 通关即视为到达，下一关解锁，即便当前处于上锁循环也能用右箭头前进。
         maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex + 1);
 
+        // 记录通关 + 检查皮肤解锁条件。
+        TryRecordLevelClear(chapter, levelIndex);
+
         if (firstClearedLevels.Contains(levelIndex))
         {
+            TrySave();
             return;
         }
 
@@ -991,6 +1025,7 @@ public sealed class CanvasGame : IGameClass
             amplifyGainAmount = 1;
             amplifyGainShownMs = Environment.TickCount64;
         }
+        TrySave();
     }
 
     private static void UpdatePhase(long nowMs)
@@ -1285,6 +1320,212 @@ public sealed class CanvasGame : IGameClass
         playerHp = BasePlayerMaxHp;
     }
 
+    // ========== 皮肤解锁 ==========
+
+    /// <summary>检查指定索引的皮肤是否已解锁。</summary>
+    private static bool IsAvatarUnlocked(int avatarIndex)
+    {
+        if (avatarIndex < 0 || avatarIndex >= AvatarList.Length) return false;
+        return unlockedAvatarIds.Contains(AvatarList[avatarIndex].Id);
+    }
+
+    /// <summary>记录通关并检查是否解锁了新皮肤；返回 true 表示有新解锁。</summary>
+    private static bool TryRecordLevelClear(int ch, int lv)
+    {
+        var flag = ch * 100 + lv;
+        if (!clearedLevelFlags.Add(flag)) return false;
+
+        var newlyUnlocked = false;
+        foreach (var def in AvatarList)
+        {
+            if (def.UnlockType == 1 && def.UnlockArg == flag && unlockedAvatarIds.Add(def.Id))
+            {
+                newlyUnlocked = true;
+            }
+        }
+        return newlyUnlocked;
+    }
+
+    // ========== 存档系统 ==========
+
+    private const string SaveFilePath = "user_files/save.json";
+
+    /// <summary>存档数据容器，仅序列化可持久化字段。</summary>
+    private sealed class SaveData
+    {
+        public int playerImageIndex = 1;
+        public HashSet<int> unlockedAvatarIds = new() { 0, 1, 2, 3 };
+        public HashSet<int> clearedLevelFlags = new();
+        public int chapter;
+        public int levelIndex;
+        public long coinCount;
+        public int diamondCount;
+        public int crystalCount;
+        public int playerAttack;
+        public int playerMaxHp;
+        public int playerHp;
+        public bool enhanceGuideDone;
+        public bool levelLocked;
+        public int maxUnlockedLevel;
+        public int noviceSwordLevel;
+        public int magicWandLevel;
+        // 装备位置：武器 id 数组（长度 5，null 表示空槽）。
+        public int?[] equippedWeaponIds = new int?[5];
+        // 已拥有武器 id 列表。
+        public HashSet<int> ownedWeaponIds = new();
+        // 增幅水晶点数（每个槽位的增幅等级，长度 5）。
+        public int[] slotAmplifyLevels = new int[5];
+        public int amplifyCrystalCount;
+    }
+
+    private static SaveData CaptureSaveData()
+    {
+        var data = new SaveData
+        {
+            playerImageIndex = playerImageIndex,
+            unlockedAvatarIds = new HashSet<int>(unlockedAvatarIds),
+            clearedLevelFlags = new HashSet<int>(clearedLevelFlags),
+            chapter = chapter,
+            levelIndex = levelIndex,
+            coinCount = coinCount,
+            diamondCount = diamondCount,
+            crystalCount = crystalCount,
+            playerAttack = playerAttack,
+            playerMaxHp = playerMaxHp,
+            playerHp = playerHp,
+            enhanceGuideDone = enhanceGuideDone,
+            levelLocked = levelLocked,
+            maxUnlockedLevel = maxUnlockedLevel,
+            noviceSwordLevel = NoviceSword.EnhanceLevel,
+            magicWandLevel = MagicWand.EnhanceLevel,
+            equippedWeaponIds = new int?[5],
+            ownedWeaponIds = new HashSet<int>(),
+            slotAmplifyLevels = new int[5],
+            amplifyCrystalCount = amplifyCrystalCount,
+        };
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            data.equippedWeaponIds[i] = equippedSlots[i]?.Id;
+        }
+        foreach (var w in ownedEquipment)
+        {
+            data.ownedWeaponIds.Add(w.Id);
+        }
+        for (var i = 0; i < slotAmplifyLevels.Length; i++)
+        {
+            data.slotAmplifyLevels[i] = slotAmplifyLevels[i];
+        }
+        return data;
+    }
+
+    private static void ApplySaveData(SaveData data)
+    {
+        playerImageIndex = data.playerImageIndex < AvatarList.Length ? data.playerImageIndex : 1;
+        unlockedAvatarIds.Clear();
+        foreach (var id in data.unlockedAvatarIds) unlockedAvatarIds.Add(id);
+        if (unlockedAvatarIds.Count == 0) { foreach (var id in new[] { 0, 1, 2, 3 }) unlockedAvatarIds.Add(id); }
+        clearedLevelFlags.Clear();
+        foreach (var f in data.clearedLevelFlags) clearedLevelFlags.Add(f);
+        chapter = data.chapter;
+        levelIndex = data.levelIndex;
+        coinCount = data.coinCount;
+        diamondCount = data.diamondCount;
+        crystalCount = data.crystalCount;
+        playerAttack = data.playerAttack == 0 ? BasePlayerAttack : data.playerAttack;
+        playerMaxHp = data.playerMaxHp == 0 ? BasePlayerMaxHp : data.playerMaxHp;
+        playerHp = Math.Clamp(data.playerHp, 0, playerMaxHp);
+        enhanceGuideDone = data.enhanceGuideDone;
+        levelLocked = data.levelLocked;
+        maxUnlockedLevel = data.maxUnlockedLevel;
+        NoviceSword.EnhanceLevel = data.noviceSwordLevel;
+        MagicWand.EnhanceLevel = data.magicWandLevel;
+        // 同步强化费用
+        NoviceSword.EnhanceCost = GetCostForLevel(NoviceSword.EnhanceLevel);
+        MagicWand.EnhanceCost = GetCostForLevel(MagicWand.EnhanceLevel);
+        // 清装备
+        Array.Clear(equippedSlots);
+        ownedEquipment.Clear();
+        // 恢复拥有的武器
+        foreach (var id in data.ownedWeaponIds)
+        {
+            var w = WeaponById(id);
+            if (w != null && !ownedEquipment.Contains(w)) ownedEquipment.Add(w);
+        }
+        // 恢复装备位置
+        if (data.equippedWeaponIds != null)
+        {
+            for (var i = 0; i < data.equippedWeaponIds.Length && i < equippedSlots.Length; i++)
+            {
+                var id = data.equippedWeaponIds[i];
+                if (id.HasValue)
+                {
+                    var w = WeaponById(id.Value);
+                    if (w != null && ownedEquipment.Contains(w)) equippedSlots[i] = w;
+                }
+            }
+        }
+        // 增幅
+        if (data.slotAmplifyLevels != null)
+        {
+            for (var i = 0; i < data.slotAmplifyLevels.Length && i < slotAmplifyLevels.Length; i++)
+            {
+                slotAmplifyLevels[i] = data.slotAmplifyLevels[i];
+            }
+        }
+        amplifyCrystalCount = data.amplifyCrystalCount;
+    }
+
+    private static Equipment? WeaponById(int id)
+    {
+        if (NoviceSword.Id == id) return NoviceSword;
+        if (MagicWand.Id == id) return MagicWand;
+        return null;
+    }
+
+    /// <summary>写存档。失败静默忽略（WASM 下或首次启动存档文件可能不可写）。</summary>
+    private static bool TrySave()
+    {
+        try
+        {
+            var data = CaptureSaveData();
+            var json = System.Text.Json.JsonSerializer.Serialize(data);
+            GameCore.Files.GameFiles.WriteAllText(SaveFilePath, json);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Game.Logger.LogWarning("存档失败: " + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>读存档。失败或文件不存在返回 false，调用方应走 ResetPlayer 流程。</summary>
+    private static bool TryLoad()
+    {
+        try
+        {
+            if (!GameCore.Files.GameFiles.Exists(SaveFilePath)) return false;
+            var json = GameCore.Files.GameFiles.ReadAllText(SaveFilePath);
+            if (string.IsNullOrWhiteSpace(json)) return false;
+            var data = System.Text.Json.JsonSerializer.Deserialize<SaveData>(json);
+            if (data == null) return false;
+            ApplySaveData(data);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Game.Logger.LogWarning("读档失败: " + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>开新档：重置为初始状态，覆盖旧存档。</summary>
+    private static void StartNewRun()
+    {
+        ResetPlayer();
+        TrySave();
+    }
+
     /// <summary>开启第一关宝箱：获得并装备新手剑，属性加在主角面板上。</summary>
     private static void AcquireNoviceSword()
     {
@@ -1314,6 +1555,7 @@ public sealed class CanvasGame : IGameClass
         playerHp = Math.Min(playerMaxHp, playerHp + Math.Max(0, playerMaxHp - oldMaxHp));
         usedThisCycle.Clear();
         weaponCursor = 0;
+        TrySave();
     }
 
     private static void EquipWeaponToFirstEmptySlot(Equipment weapon)
@@ -1339,6 +1581,7 @@ public sealed class CanvasGame : IGameClass
         RecalculatePlayerStats();
         usedThisCycle.Clear();
         weaponCursor = 0;
+        TrySave();
     }
 
     private static void SwapEquipmentSlots(int from, int to)
@@ -1350,6 +1593,7 @@ public sealed class CanvasGame : IGameClass
 
         (equippedSlots[from], equippedSlots[to]) = (equippedSlots[to], equippedSlots[from]);
         usedThisCycle.Clear();
+        TrySave();
     }
 
     /// <summary>某槽位武器在当前强化与增幅下的实际攻击加成（增幅只对已装备的武器生效）。</summary>
@@ -2068,6 +2312,8 @@ public sealed class CanvasGame : IGameClass
             playerHp = Math.Min(playerMaxHp, playerHp + target.MaxHpBonus * actual);
         }
         enhanceSelectedWeapon = target;
+
+        TrySave();
 
         // 引导目标达成：关闭强化面板并恢复游戏，继续前往下一关。
         if (phase == Phase.EnhanceGuide && NoviceSword.EnhanceLevel >= EnhanceGuideLevel)
@@ -3324,7 +3570,7 @@ public sealed class CanvasGame : IGameClass
         profileOpen = true;
     }
 
-    /// <summary>形象选择弹窗：列出全部主角形象，点击切换，点空白关闭。</summary>
+    /// <summary>形象选择弹窗：列出全部皮肤，已解锁可点击切换，未解锁显示 lock2 覆盖层。</summary>
     private static void DrawAvatarPicker(Canvas target)
     {
         target.FillPaint = new SolidPaint(Color.FromArgb(150, 0, 0, 0));
@@ -3338,49 +3584,76 @@ public sealed class CanvasGame : IGameClass
 
         DrawText(target, "选择形象", DesignWidth / 2f, AvatarPickerY + 60f, 40f, Ink);
 
-        var totalWidth = PlayerImages.Length * AvatarPickerSlotSize + (PlayerImages.Length - 1) * AvatarPickerSlotGap;
+        var totalWidth = AvatarList.Length * AvatarPickerSlotSize + (AvatarList.Length - 1) * AvatarPickerSlotGap;
         var startX = AvatarPickerX + (AvatarPickerWidth - totalWidth) / 2f;
-        var slotY = AvatarPickerY + 120f;
+        var slotY = AvatarPickerY + 110f;
         var step = AvatarPickerSlotSize + AvatarPickerSlotGap;
-        for (var i = 0; i < PlayerImages.Length; i++)
+        for (var i = 0; i < AvatarList.Length; i++)
         {
             var slotX = startX + i * step;
+            var unlocked = IsAvatarUnlocked(i);
             target.FillPaint = SlotPaint;
             target.FillRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
-            target.StrokePaint = i == playerImageIndex ? InkPaint : MutedPaint;
-            target.StrokeWidth = i == playerImageIndex ? 5f : 3f;
+            target.StrokePaint = !unlocked ? MutedPaint
+                : i == playerImageIndex ? InkPaint : MutedPaint;
+            target.StrokeWidth = !unlocked ? 3f : i == playerImageIndex ? 5f : 3f;
             target.StrokeRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
 
+            var def = AvatarList[i];
             var scale = Math.Min(
                 (AvatarPickerSlotSize - 24f) / PlayerImageWidth,
                 (AvatarPickerSlotSize - 24f) / PlayerImageHeight);
             var w = PlayerImageWidth * scale;
             var h = PlayerImageHeight * scale;
             target.DrawImage(
-                PlayerImages[i],
+                def.Image,
                 slotX + (AvatarPickerSlotSize - w) / 2f,
                 slotY + (AvatarPickerSlotSize - h) / 2f,
                 w,
                 h);
+
+            if (!unlocked)
+            {
+                // 未解锁：半透明遮罩 + lock2 居中覆盖。
+                target.FillPaint = new SolidPaint(Color.FromArgb(170, 0, 0, 0));
+                target.FillRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
+
+                var lockSize = AvatarPickerSlotSize * 0.55f;
+                var lockScale = Math.Min(lockSize / 442f, lockSize / 442f); // lock2 是约 442x442
+                var lw = 442f * lockScale;
+                var lh = 442f * lockScale;
+                target.DrawImage(
+                    Lock2Icon,
+                    slotX + (AvatarPickerSlotSize - lw) / 2f,
+                    slotY + (AvatarPickerSlotSize - lh) / 2f,
+                    lw,
+                    lh);
+            }
         }
 
-        DrawText(target, "点击形象选择，点空白处关闭", DesignWidth / 2f, AvatarPickerY + AvatarPickerHeight - 36f, 24f, Muted);
+        DrawText(target, "解锁新皮肤：通关关卡获得", DesignWidth / 2f, AvatarPickerY + AvatarPickerHeight - 36f, 24f, Muted);
     }
 
     private static void HandleAvatarPickerPressed(float x, float y)
     {
-        var totalWidth = PlayerImages.Length * AvatarPickerSlotSize + (PlayerImages.Length - 1) * AvatarPickerSlotGap;
+        var totalWidth = AvatarList.Length * AvatarPickerSlotSize + (AvatarList.Length - 1) * AvatarPickerSlotGap;
         var startX = AvatarPickerX + (AvatarPickerWidth - totalWidth) / 2f;
-        var slotY = AvatarPickerY + 120f;
+        var slotY = AvatarPickerY + 110f;
         var step = AvatarPickerSlotSize + AvatarPickerSlotGap;
-        for (var i = 0; i < PlayerImages.Length; i++)
+        for (var i = 0; i < AvatarList.Length; i++)
         {
             var slotX = startX + i * step;
             if (x >= slotX && x <= slotX + AvatarPickerSlotSize &&
                 y >= slotY && y <= slotY + AvatarPickerSlotSize)
             {
+                if (!IsAvatarUnlocked(i))
+                {
+                    // 未解锁皮肤：点击无响应，保持弹窗开着。
+                    return;
+                }
                 playerImageIndex = i;
                 avatarPickerOpen = false;
+                TrySave();
                 return;
             }
         }
@@ -3491,6 +3764,7 @@ public sealed class CanvasGame : IGameClass
                 slotAmplifyLevels[i]--;
                 amplifyCrystalCount++;
                 RecalculatePlayerStats();
+                TrySave();
                 return;
             }
             if (IsInsideCircle(x, y, plusX, rowY, AmplifyRowCtrlR) && amplifyCrystalCount > 0)
@@ -3498,6 +3772,7 @@ public sealed class CanvasGame : IGameClass
                 slotAmplifyLevels[i]++;
                 amplifyCrystalCount--;
                 RecalculatePlayerStats();
+                TrySave();
                 return;
             }
 
