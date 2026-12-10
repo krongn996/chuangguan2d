@@ -1430,12 +1430,12 @@ public sealed class CanvasGame : IGameClass
         diamondCount = 0;
         crystalCount = 0;
         weaponShardCounts.Clear();
-        NoviceSword.EnhanceLevel = 0;
-        NoviceSword.EnhanceCost = EnhanceBaseCost;
-        MagicWand.EnhanceLevel = 0;
-        MagicWand.EnhanceCost = EnhanceBaseCost;
-        Pistol.EnhanceLevel = 0;
-        Pistol.EnhanceCost = EnhanceBaseCost;
+        // 所有武器强化等级一次性清回初始值（避免新增武器时漏加）。
+        foreach (var w in AllWeapons)
+        {
+            w.EnhanceLevel = 0;
+            w.EnhanceCost = EnhanceBaseCost;
+        }
         enhanceGuideDone = false;
         levelLocked = false;
         maxUnlockedLevel = 0;
@@ -1491,7 +1491,7 @@ public sealed class CanvasGame : IGameClass
     // ========== 存档系统 ==========
 
     private const string SaveFilePath = "user_files/save.json";
-    private const int SaveDataVersion = 1;
+    private const int SaveDataVersion = 2;
     private static readonly System.Text.Json.JsonSerializerOptions SaveJsonOptions = new()
     {
         WriteIndented = true,
@@ -1517,9 +1517,8 @@ public sealed class CanvasGame : IGameClass
         public bool enhanceGuideDone;
         public bool levelLocked;
         public int maxUnlockedLevel;
-        public int noviceSwordLevel;
-        public int magicWandLevel;
-        public int pistolLevel;
+        // 所有已拥有武器的强化等级（key=武器 Id, value=等级）。自动遍历 ownedEquipment 填充，不再硬编码。
+        public Dictionary<int, int> weaponEnhanceLevels = new();
         // 装备位置：武器 id 数组（长度 5，null 表示空槽）。
         public int?[] equippedWeaponIds = new int?[5];
         // 已拥有武器 id 列表。
@@ -1552,9 +1551,7 @@ public sealed class CanvasGame : IGameClass
             enhanceGuideDone = enhanceGuideDone,
             levelLocked = levelLocked,
             maxUnlockedLevel = maxUnlockedLevel,
-            noviceSwordLevel = NoviceSword.EnhanceLevel,
-            magicWandLevel = MagicWand.EnhanceLevel,
-            pistolLevel = Pistol.EnhanceLevel,
+            weaponEnhanceLevels = ownedEquipment.ToDictionary(w => w.Id, w => w.EnhanceLevel),
             equippedWeaponIds = new int?[5],
             ownedWeaponIds = new HashSet<int>(),
             slotAmplifyLevels = new int[5],
@@ -1598,22 +1595,29 @@ public sealed class CanvasGame : IGameClass
         enhanceGuideDone = data.enhanceGuideDone;
         levelLocked = data.levelLocked;
         maxUnlockedLevel = data.maxUnlockedLevel;
-        NoviceSword.EnhanceLevel = data.noviceSwordLevel;
-        MagicWand.EnhanceLevel = data.magicWandLevel;
-        Pistol.EnhanceLevel = data.pistolLevel;
-        // 同步强化费用
-        NoviceSword.EnhanceCost = GetCostForLevel(NoviceSword.EnhanceLevel);
-        MagicWand.EnhanceCost = GetCostForLevel(MagicWand.EnhanceLevel);
-        Pistol.EnhanceCost = GetCostForLevel(Pistol.EnhanceLevel);
-        // 清装备
-        Array.Clear(equippedSlots);
-        ownedEquipment.Clear();
+        // 先清所有武器的强化等级（防止旧存档的武器在 ownedEquipment 之外也带着脏等级）。
+        foreach (var w in AllWeapons)
+        {
+            w.EnhanceLevel = 0;
+            w.EnhanceCost = EnhanceBaseCost;
+        }
         // 恢复拥有的武器
         foreach (var id in data.ownedWeaponIds)
         {
             var w = WeaponById(id);
             if (w != null && !ownedEquipment.Contains(w)) ownedEquipment.Add(w);
         }
+        // 再按存档遍历 ownedEquipment 恢复各自强化等级（只遍历 ownedEquipment 最准确）。
+        foreach (var w in ownedEquipment)
+        {
+            if (data.weaponEnhanceLevels.TryGetValue(w.Id, out var lv))
+            {
+                w.EnhanceLevel = lv;
+                w.EnhanceCost = GetCostForLevel(lv);
+            }
+        }
+        // 清装备槽，避免残留旧数据。
+        Array.Clear(equippedSlots);
         // 恢复装备位置
         if (data.equippedWeaponIds != null)
         {
@@ -1655,6 +1659,9 @@ public sealed class CanvasGame : IGameClass
         if (Pistol.Id == id) return Pistol;
         return null;
     }
+
+    /// <summary>所有内置武器的静态集合，用于批量重置/遍历。</summary>
+    private static readonly Equipment[] AllWeapons = { NoviceSword, MagicWand, Pistol };
 
     /// <summary>写存档。失败静默忽略（WASM 下或首次启动存档文件可能不可写）。</summary>
     private static bool TrySave()

@@ -24,7 +24,7 @@
   ],
   "chapter": 1,
   "levelIndex": 8,
-  "coinCount": 15472,
+  "coinCount": 43655,
   "diamondCount": 0,
   "crystalCount": 1,
   "playerAttack": 2813,
@@ -59,8 +59,8 @@
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10002": 99,
-    "10003": 91,
-    "10001": 104
+    "10002": 105,
+    "10003": 95,
+    "10001": 110
   }
 }
