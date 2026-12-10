@@ -972,8 +972,10 @@ public sealed class CanvasGame : IGameClass
         if (attackWeapon == Pistol)
         {
             // 手枪：对单体连射 3 发，每发 40% 攻击力伤害（合计 120%）。
+            // 三发各飘一个数字，时间错开 120ms，位置错开±30px。
             // 算一次攻击，只受到一次反击（怪物 100% 攻击力）。
-            var totalDamage = Math.Max(3, (int)Math.Round(playerAttack * 1.2f));
+            var perShotDamage = Math.Max(1, (int)Math.Round(playerAttack * 0.4f));
+            var totalDamage = perShotDamage * 3;
             attackTarget.Hp = Math.Max(0, attackTarget.Hp - totalDamage);
             hitMonster = attackTarget;
             hitShakeStartedMs = nowMs;
@@ -986,13 +988,20 @@ public sealed class CanvasGame : IGameClass
 
             playerHp = Math.Max(0, playerHp - attackTarget.Attack);
 
-            damageNumbers.Add(new DamageNumber
+            // 3 个伤害飘字：位置错开 + 时间错开，模拟三发子弹各自命中。
+            var baseX = attackTarget.CenterX;
+            var baseY = MonsterCenterY - MonsterHeight / 2f + 40f;
+            for (var i = 0; i < 3; i++)
             {
-                Value = totalDamage,
-                X = attackTarget.CenterX,
-                Y = MonsterCenterY - MonsterHeight / 2f + 40f,
-                StartMs = nowMs,
-            });
+                damageNumbers.Add(new DamageNumber
+                {
+                    Value = perShotDamage,
+                    X = baseX + (i - 1) * 30f,
+                    Y = baseY,
+                    StartMs = nowMs + i * 120,
+                });
+            }
+            // 反击飘字（主角受击）。
             damageNumbers.Add(new DamageNumber
             {
                 Value = attackTarget.Attack,
