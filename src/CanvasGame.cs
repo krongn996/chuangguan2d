@@ -3448,22 +3448,23 @@ public sealed class CanvasGame : IGameClass
         var duration = PistolAttackDurationMs;
         var tTotal = Math.Clamp((nowMs - attackStartedMs) / (float)duration, 0f, 1f);
 
-        // 阶段 1（0 ~ 0.27）：武器飞到主角身上。
-        // 阶段 2（0.27 ~ 1.0）：武器固定在主角位置，按时刻发射 3 枚子弹。
+        // 阶段 1（0 ~ 0.27）：武器从装备槽中心飞到主角图片中心。
+        // 阶段 2（0.27 ~ 1.0）：武器固定在主角中心位置，连续发射 3 枚子弹。
         const float flyEndProgress = 0.27f;
-        var playerGunPos = new PointF(PlayerCenterX - 40f, PlayerImageY + 60f);
+        var from = new PointF(slot.X, slot.Y);
+        var playerCenter = new PointF(PlayerCenterX, PlayerImageY + PlayerImageHeight / 2f);
         PointF gunPos;
         if (tTotal < flyEndProgress)
         {
             var ft = SmoothStep(tTotal / flyEndProgress);
-            gunPos = Lerp(new PointF(slot.X, slot.Y), playerGunPos, ft);
+            gunPos = Lerp(from, playerCenter, ft);
         }
         else
         {
-            gunPos = playerGunPos;
+            gunPos = playerCenter;
         }
 
-        // 画手枪。
+        // 画手枪（武器朝向怪物方向，先简单固定向下）。
         target.SaveState();
         target.Translate(gunPos.X, gunPos.Y);
         target.RotateDegrees(-25f);
@@ -3478,7 +3479,6 @@ public sealed class CanvasGame : IGameClass
         // 子弹：3 发，每发从发射时刻起飞向目标。
         if (attackTarget is null || !attackTarget.IsAlive) return;
         var targetPos = new PointF(attackTarget.CenterX, MonsterCenterY);
-        var origin = gunPos;
         var totalMs = nowMs - attackStartedMs;
 
         float[] fireMomentMs = { PistolFire1AtMs, PistolFire2AtMs, PistolFire3AtMs };
@@ -3488,7 +3488,7 @@ public sealed class CanvasGame : IGameClass
             // 每发子弹飞行 180ms
             var travel = Math.Clamp((totalMs - fireAt) / 180f, 0f, 1f);
             var bt = SmoothStep(travel);
-            var p = Lerp(origin, targetPos, bt);
+            var p = Lerp(playerCenter, targetPos, bt);
             var size = PistolBulletSize * (0.7f + 0.3f * bt);
             target.DrawImage(
                 PistolBulletImage,
@@ -4606,14 +4606,8 @@ public sealed class CanvasGame : IGameClass
 
             if (locked)
             {
-                // 锁定：半透明遮罩 + 居中 lock2 覆盖。
-                target.FillPaint = new SolidPaint(Color.FromArgb(110, 0, 0, 0));
-                target.FillRectangle(
-                    centerX - ButtonIconSize / 2f,
-                    ButtonIconY,
-                    ButtonIconSize,
-                    ButtonIconSize);
-                var lockSize = ButtonIconSize * 0.6f;
+                // 只画 lock2 锁头覆盖。lock2 自身带透明底+锁造型，不再叠黑色遮罩。
+                var lockSize = ButtonIconSize * 0.7f;
                 target.DrawImage(
                     Lock2Icon,
                     centerX - lockSize / 2f,
