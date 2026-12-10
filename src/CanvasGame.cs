@@ -1434,6 +1434,8 @@ public sealed class CanvasGame : IGameClass
         NoviceSword.EnhanceCost = EnhanceBaseCost;
         MagicWand.EnhanceLevel = 0;
         MagicWand.EnhanceCost = EnhanceBaseCost;
+        Pistol.EnhanceLevel = 0;
+        Pistol.EnhanceCost = EnhanceBaseCost;
         enhanceGuideDone = false;
         levelLocked = false;
         maxUnlockedLevel = 0;
@@ -1517,6 +1519,7 @@ public sealed class CanvasGame : IGameClass
         public int maxUnlockedLevel;
         public int noviceSwordLevel;
         public int magicWandLevel;
+        public int pistolLevel;
         // 装备位置：武器 id 数组（长度 5，null 表示空槽）。
         public int?[] equippedWeaponIds = new int?[5];
         // 已拥有武器 id 列表。
@@ -1551,6 +1554,7 @@ public sealed class CanvasGame : IGameClass
             maxUnlockedLevel = maxUnlockedLevel,
             noviceSwordLevel = NoviceSword.EnhanceLevel,
             magicWandLevel = MagicWand.EnhanceLevel,
+            pistolLevel = Pistol.EnhanceLevel,
             equippedWeaponIds = new int?[5],
             ownedWeaponIds = new HashSet<int>(),
             slotAmplifyLevels = new int[5],
@@ -1596,9 +1600,11 @@ public sealed class CanvasGame : IGameClass
         maxUnlockedLevel = data.maxUnlockedLevel;
         NoviceSword.EnhanceLevel = data.noviceSwordLevel;
         MagicWand.EnhanceLevel = data.magicWandLevel;
+        Pistol.EnhanceLevel = data.pistolLevel;
         // 同步强化费用
         NoviceSword.EnhanceCost = GetCostForLevel(NoviceSword.EnhanceLevel);
         MagicWand.EnhanceCost = GetCostForLevel(MagicWand.EnhanceLevel);
+        Pistol.EnhanceCost = GetCostForLevel(Pistol.EnhanceLevel);
         // 清装备
         Array.Clear(equippedSlots);
         ownedEquipment.Clear();

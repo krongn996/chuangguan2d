@@ -23,17 +23,17 @@
     108
   ],
   "chapter": 1,
-  "levelIndex": 7,
-  "coinCount": 417099,
+  "levelIndex": 8,
+  "coinCount": 15472,
   "diamondCount": 0,
   "crystalCount": 1,
-  "playerAttack": 2743,
-  "playerMaxHp": 13715,
-  "playerHp": 12373,
+  "playerAttack": 2813,
+  "playerMaxHp": 14065,
+  "playerHp": 11918,
   "enhanceGuideDone": true,
   "levelLocked": true,
   "maxUnlockedLevel": 9,
-  "noviceSwordLevel": 76,
+  "noviceSwordLevel": 84,
   "magicWandLevel": 92,
   "equippedWeaponIds": [
     10002,
@@ -59,8 +59,8 @@
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10002": 83,
-    "10003": 72,
-    "10001": 83
+    "10002": 99,
+    "10003": 91,
+    "10001": 104
   }
 }
