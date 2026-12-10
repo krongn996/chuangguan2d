@@ -1349,10 +1349,18 @@ public sealed class CanvasGame : IGameClass
     // ========== 存档系统 ==========
 
     private const string SaveFilePath = "user_files/save.json";
+    private const int SaveDataVersion = 1;
+    private static readonly System.Text.Json.JsonSerializerOptions SaveJsonOptions = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never,
+        IncludeFields = true,
+    };
 
     /// <summary>存档数据容器，仅序列化可持久化字段。</summary>
     private sealed class SaveData
     {
+        public int Version = SaveDataVersion;
         public int playerImageIndex = 1;
         public HashSet<int> unlockedAvatarIds = new() { 0, 1, 2, 3 };
         public HashSet<int> clearedLevelFlags = new();
@@ -1488,7 +1496,7 @@ public sealed class CanvasGame : IGameClass
         try
         {
             var data = CaptureSaveData();
-            var json = System.Text.Json.JsonSerializer.Serialize(data);
+            var json = System.Text.Json.JsonSerializer.Serialize(data, SaveJsonOptions);
             GameCore.Files.GameFiles.WriteAllText(SaveFilePath, json);
             return true;
         }
@@ -1507,8 +1515,8 @@ public sealed class CanvasGame : IGameClass
             if (!GameCore.Files.GameFiles.Exists(SaveFilePath)) return false;
             var json = GameCore.Files.GameFiles.ReadAllText(SaveFilePath);
             if (string.IsNullOrWhiteSpace(json)) return false;
-            var data = System.Text.Json.JsonSerializer.Deserialize<SaveData>(json);
-            if (data == null) return false;
+            var data = System.Text.Json.JsonSerializer.Deserialize<SaveData>(json, SaveJsonOptions);
+            if (data == null || data.Version != SaveDataVersion) return false;
             ApplySaveData(data);
             return true;
         }
