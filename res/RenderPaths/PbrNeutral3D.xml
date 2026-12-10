@@ -1,0 +1,69 @@
+<renderpath finalCopy="false" substitute="true" zPrepass="true" >
+    <!-- clear color:fog depth:1.0 stencil:0 -->
+    <command type="clear" color="fog" depth="1.0" stencil="0" linkDepth="depth_buffer" />
+
+    <!-- static mesh predraw - resolve to framebuffer -->
+    <command type="staticmeshpredraw" pass="framebuffer" />
+
+    <!-- alphatest pre z-pass -->
+    <command type="scenepass" pass="depth" renderMask="2" highPriorityColorWrite="false" />
+
+    <!-- opaque -->
+    <command type="scenepass" pass="base" vertexlights="true" metadata="base" renderMask="1" />
+    <command type="forwardlights" pass="light" renderMask="1" />
+    <command type="scenepass" pass="postopaque" renderMask="1" />
+
+    <!-- no blend litalpha -->
+    <command type="scenepass" pass="alphanoblend" />
+
+    <!-- XRay -->
+    <command type="scenepass" pass="xray" renderMask="7" >
+        <parameter name="FresnelColor" value="0.27 0.94 0.94 0.4" />
+    </command>
+
+    <!-- alphatest -->
+    <command type="scenepass" pass="base" vertexlights="true" metadata="base" renderMask="2" ignorePassResolve="true" highPriorityDepthTest="equal" />
+    <command type="forwardlights" pass="light" renderMask="2" ignorePassResolve="true" highPriorityDepthTest="equal" />
+    <command type="scenepass" pass="alpha" vertexlights="true" sort="backtofront" metadata="alpha" renderMask="2" ignorePassResolve="true" highPriorityDepthTest="equal" />
+
+    <!-- palnnershadow - alpha -->
+    <command type="planershadow" pass="planershadow" renderMask="4" />
+
+    <!-- alpha -->
+    <command type="scenepass" pass="alpha" vertexlights="true" sort="backtofront" metadata="alpha" renderMask="4" />
+    <command type="scenepass" pass="postalpha" sort="backtofront" renderMask="4" />
+
+    <!-- static mesh predraw - resolve to texture -->
+    <command type="staticmeshpredraw" pass="texture" />
+
+    <!-- highlight -->
+    <command type="scenepass" pass="outsurface" renderMask="7" />
+
+    <!-- focus clip -->
+    <command type="scenepass" pass="focusclip" >
+    </command>
+
+    <!-- innerstroke -->
+    <command type="scenepass" pass="innerstroke" renderMask="7" >
+        <parameter name="StrokeWidth" value="2" />
+    </command>
+
+    <!-- outstroke -->
+    <command type="scenepass" pass="outstroke" renderMask="7" >
+        <parameter name="StrokeWidth" value="7" />
+    </command>
+
+    <!-- single layer water -->
+    <command type="scenepass" pass="singlelayerwater" >
+    </command>
+
+    <!-- volumetric light - alpha -->
+    <command type="volumetriclight" vs="Volumetric/VolumetricLight" ps="Volumetric/VolumetricLight" vsdefines="BILLBOARD" psdefines="" blend="addalpha">
+        <texture unit="diffuse" name="depth_buffer" />
+    </command>
+  
+    <!-- postprocess: 官方 PBR Neutral 色调映射。模板不提供 Shader 源码，只引用引擎随包资源。 -->
+    <postprocess name="EngineRes/PostProcess/GameBloomHDR.xml" />
+    <postprocess name="EngineRes/PostProcess/PbrNeutralTonemap.xml" />
+    <postprocess name="EngineRes/PostProcess/GuassianBlur.xml" />
+</renderpath>

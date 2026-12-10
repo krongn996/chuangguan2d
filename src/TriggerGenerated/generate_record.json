@@ -1,0 +1,22 @@
+{
+  "Date": "2026-12-08 16:03:09.676",
+  "LastModifiedTimestamp": 1796716989676,
+  "Libs": {
+    "global_default": {
+      "LastModifiedTimestamp": 1796037376734,
+      "Path": "F:\\\u661F\u706B\u7F16\u8F91\u5668\\Update\\editor-alpha.spark.xd.com\\Res\\_m\\maps\\global_default\\301\\global_default"
+    },
+    "script": {
+      "LastModifiedTimestamp": 0,
+      "Path": "C:/Users/LIUJIA/Documents/SCE Projects/chuangguan2d"
+    },
+    "gamesystemui": {
+      "LastModifiedTimestamp": 1786001678701,
+      "Path": "F:\\\u661F\u706B\u7F16\u8F91\u5668\\Update\\editor-alpha.spark.xd.com\\Res\\_m\\maps\\gamesystemui\\72\\GameSystemUI"
+    },
+    "gamesparkcore": {
+      "LastModifiedTimestamp": 1789647749688,
+      "Path": "F:\\\u661F\u706B\u7F16\u8F91\u5668\\Update\\editor-alpha.spark.xd.com\\Res\\_m\\maps\\gamesparkcore\\58\\gamesparkcore"
+    }
+  }
+}

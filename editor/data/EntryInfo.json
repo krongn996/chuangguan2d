@@ -1,0 +1,12 @@
+﻿{
+  "$GameEntry.ScopeData.GameDataGameMode.MapGameMode": {
+    "Root": {
+      "Name": "2D 画布游戏模式"
+    }
+  },
+  "$GameEntry.ScopeData.GameDataPlayerSettings.PlayerSettings": {
+    "Root": {
+      "Name": "地图玩家队伍设置"
+    }
+  }
+}

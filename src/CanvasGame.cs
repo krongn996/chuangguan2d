@@ -1,0 +1,4475 @@
+#if CLIENT
+using GameUI.Control;
+using GameUI.Control.Struct;
+
+namespace GameEntry;
+
+/// <summary>
+/// 黑白极简 2D 竖版闯关游戏（新手教程）。
+/// 步骤 2：点击画面攻击，主角从左到右攻击怪物；怪物死亡变成墓碑，主角死亡返回上一关。
+/// 布局参考 res/pic/main.png：顶部关卡信息、怪物位、主角、装备位、底部选项。
+/// </summary>
+public sealed class CanvasGame : IGameClass
+{
+    private enum Phase
+    {
+        Idle,
+        Attacking,
+        LevelClear,
+        ChestDrop,
+        ChestReady,
+        ChestOpening,
+        ItemReveal,
+        ItemFly,
+        Walking,
+        MonsterDrop,
+        MonsterExit,
+        Dead,
+        TutorialClear,
+        // 开局引导：展示魔法少女说明，点击后才开始自动战斗。
+        IntroGuide,
+        // 第二关结束后暂停游戏，引导玩家把武器强化到 3 级。
+        EnhanceGuide,
+        // 进入第 1 章前暂停游戏，魔法少女赠送简易魔法杖。
+        WeaponGiftGuide,
+    }
+
+    private enum EquipTag
+    {
+        Single,
+        Group,
+        Effect,
+    }
+
+    /// <summary>宝箱里掉落的奖励类型。</summary>
+    private enum RewardKind
+    {
+        None,
+        NoviceSword,
+        Coins,
+        Crystal,
+    }
+
+    /// <summary>装备参数：编号、标签、属性、技能、特效、简介，后续装备沿用同一结构。</summary>
+    private sealed class Equipment
+    {
+        public int Id { get; init; }
+        public string Name { get; init; } = "";
+        public EquipTag[] Tags { get; init; } = Array.Empty<EquipTag>();
+        public int AttackBonus { get; init; }
+        public int MaxHpBonus { get; init; }
+        public string Skill { get; init; } = "";
+        public string Effect { get; init; } = "";
+        public string Description { get; init; } = "";
+        // 装备栏与详情里使用的图标和显示尺寸；SlotAngle 为装备栏中的默认旋转角度。
+        public GameCore.ResourceType.Image Icon { get; init; }
+        public float SlotAngle { get; init; }
+        public float SlotWidth { get; init; } = 210f;
+        public float SlotHeight { get; init; } = 77f;
+        // 强化等级：每级额外获得一份基础属性。
+        public int EnhanceLevel { get; set; }
+        // 下一次强化需要的金币：每把武器独立计算，首次为基础费用，之后逐次递增。
+        public long EnhanceCost { get; set; } = EnhanceBaseCost;
+        public string TagText => string.Join("、", Tags.Select(TagToText));
+
+        private static string TagToText(EquipTag tag)
+        {
+            return tag switch
+            {
+                EquipTag.Single => "单体",
+                EquipTag.Group => "群体",
+                _ => "效果",
+            };
+        }
+    }
+
+    private sealed class Decor
+    {
+        public required GameCore.ResourceType.Image Image { get; init; }
+        public float X { get; init; }
+        public float BaseY { get; init; }
+        public float Width { get; init; }
+        public float Height { get; init; }
+    }
+
+    private sealed class Monster
+    {
+        public float CenterX { get; init; }
+        public bool IsElite { get; init; }
+        public int Attack { get; init; } = SlimeAttack;
+        public int MaxHp { get; init; } = SlimeMaxHp;
+        public int Hp { get; set; } = SlimeMaxHp;
+        public bool IsAlive => Hp > 0;
+    }
+
+    /// <summary>一次扣血的飘字：在受击位置向上飘并淡出。</summary>
+    private sealed class DamageNumber
+    {
+        public int Value { get; init; }
+        public float X { get; init; }
+        public float Y { get; init; }
+        public long StartMs { get; init; }
+    }
+
+    private const float DesignWidth = 1080f;
+    private const float DesignHeight = 1920f;
+
+    private static Canvas? canvas;
+    private static Page? page;
+    private static int fontId = -1;
+
+    private static readonly GameCore.ResourceType.Image SlimeImage = new("image/pic/monster/slm.png");
+    private static readonly GameCore.ResourceType.Image EliteSlimeImage = new("image/pic/monster/jyslm.png");
+    private static readonly GameCore.ResourceType.Image DefeatedImage = new("image/pic/monster/sw.png");
+    private static readonly GameCore.ResourceType.Image PlayerImage001 = new("image/pic/people/zj.png");
+    private static readonly GameCore.ResourceType.Image PlayerImage002 = new("image/pic/people/zj002.png");
+    private static readonly GameCore.ResourceType.Image PlayerImage003 = new("image/pic/people/zj003.png");
+    private static readonly GameCore.ResourceType.Image PlayerImage004 = new("image/pic/people/zj004.png");
+    private static readonly GameCore.ResourceType.Image MagicGirlImage = new("image/pic/people/mf001.png");
+    // 可切换的主角形象；默认使用 002。
+    private static readonly GameCore.ResourceType.Image[] PlayerImages =
+    {
+        PlayerImage001, PlayerImage002, PlayerImage003, PlayerImage004,
+    };
+    private static readonly GameCore.ResourceType.Image GrassImage = new("image/pic/common/zc.png");
+    private static readonly GameCore.ResourceType.Image StoneImage = new("image/pic/common/st.png");
+    private static readonly GameCore.ResourceType.Image ChestImage = new("image/pic/common/bx.png");
+    private static readonly GameCore.ResourceType.Image SwordImage = new("image/pic/equip/xsj.png");
+    private static readonly GameCore.ResourceType.Image WandImage = new("image/pic/equip/mfz.png");
+    private static readonly GameCore.ResourceType.Image MagicBoltImage = new("image/pic/equip/mfd.png");
+    private static readonly GameCore.ResourceType.Image GoldImage = new("image/pic/common/gold.png");
+    private static readonly GameCore.ResourceType.Image GearIcon = new("image/pic/common/gear.png");
+    private static readonly GameCore.ResourceType.Image HomeIcon = new("image/pic/common/home.png");
+    private static readonly GameCore.ResourceType.Image MapIcon = new("image/pic/common/map.png");
+    private static readonly GameCore.ResourceType.Image UnlockIcon = new("image/pic/common/unlock.png");
+    private static readonly GameCore.ResourceType.Image LockIcon = new("image/pic/common/lock.png");
+    private static readonly GameCore.ResourceType.Image ArrowLeftIcon = new("image/pic/common/jtz.png");
+    private static readonly GameCore.ResourceType.Image ArrowRightIcon = new("image/pic/common/jty.png");
+    private static readonly GameCore.ResourceType.Image DiamondImage = new("image/pic/common/diamond.png");
+    private static readonly GameCore.ResourceType.Image EnhanceArrowImage = new("image/pic/common/qhjt.png");
+    private static readonly GameCore.ResourceType.Image CrystalImage = new("image/pic/common/tpsj.png");
+    // 增幅水晶：首次通关尾号为 5 或 0 的关卡获得，用于给装备栏加点增幅。
+    private static readonly GameCore.ResourceType.Image AmplifyCrystalImage = new("image/pic/common/zfsj.png");
+    private static readonly GameCore.ResourceType.Image AmplifyEntryImage = new("image/pic/common/zfrk.png");
+    private static readonly GameCore.ResourceType.Image SettingsImage = new("image/pic/common/set.png");
+    private static readonly GameCore.ResourceType.Image[] ButtonIcons = { GearIcon, HomeIcon, MapIcon };
+
+    private static readonly Equipment NoviceSword = new()
+    {
+        Id = 10001,
+        Name = "新手剑",
+        Tags = new[] { EquipTag.Single },
+        AttackBonus = 10,
+        MaxHpBonus = 50,
+        Skill = "造成攻击力100%的伤害",
+        Effect = "先从装备位旋转移到主角身上，再撞向怪物",
+        Description = "新手冒险者随身携带的小剑。",
+        Icon = SwordImage,
+        SlotAngle = 60f,
+        SlotWidth = 210f,
+        SlotHeight = 77f,
+    };
+
+    private static readonly Equipment MagicWand = new()
+    {
+        Id = 10002,
+        Name = "简易魔法杖",
+        Tags = new[] { EquipTag.Group },
+        AttackBonus = 10,
+        MaxHpBonus = 50,
+        Skill = "对所有敌方单位释放攻击力50%的魔法弹",
+        Effect = "在装备栏里转一圈并放大100%，然后释放魔法弹，攻击所有怪物",
+        Description = "奇怪少女送的神秘武器，意外的趁手",
+        Icon = WandImage,
+        SlotAngle = 0f,
+        SlotWidth = 150f,
+        SlotHeight = 180f,
+    };
+
+    // 背景装饰只放在左右边缘，避免与怪物、装备位、底部图标重叠。
+    private static readonly Decor[] Decorations =
+    {
+        new() { Image = GrassImage, X = 15f, BaseY = 300f, Width = 110f, Height = 79f },
+        new() { Image = StoneImage, X = 55f, BaseY = 620f, Width = 95f, Height = 90f },
+        new() { Image = GrassImage, X = 950f, BaseY = 340f, Width = 110f, Height = 79f },
+        new() { Image = StoneImage, X = 945f, BaseY = 680f, Width = 95f, Height = 90f },
+    };
+
+    private static readonly Color Ink = Color.FromArgb(255, 26, 26, 26);
+    private static readonly Color Paper = Color.FromArgb(255, 248, 248, 248);
+    private static readonly Color Muted = Color.FromArgb(255, 150, 150, 150);
+
+    private static readonly SolidPaint InkPaint = new(Ink);
+    private static readonly SolidPaint PaperPaint = new(Paper);
+    private static readonly SolidPaint MutedPaint = new(Muted);
+    private static readonly SolidPaint SlotPaint = new(Color.FromArgb(255, 236, 236, 236));
+
+    // —— 顶部整体栏：锁 + 左箭头 + 关卡文字 + 右箭头，作为一个整体等距排布 ——
+    // 所有位置只由下面这些常量推导，绘制时再包一层 SaveState/RestoreState，
+    // 因此宝箱掉落、战斗等任何状态都不会影响整栏布局。
+    private const float LevelBarCenterX = 540f;
+    private const float LevelBarGap = 40f;
+    private const float LevelTextWidth = 330f;
+    private const float LevelArrowSize = 52f;
+    private const float LevelLockSlotWidth = 80f;
+    private const float LevelArrowCenterY = 170f;
+    private const float LevelLockCenterY = 170f;
+    private const float LevelUnlockWidth = 58f;
+    private const float LevelUnlockHeight = 72f;
+    private const float LevelLockWidth = 66f;
+    private const float LevelLockHeight = 72f;
+    // 由整栏中心向两侧等距展开：文字两侧、箭头与文字、箭头与锁之间的间距完全一致。
+    private const float LevelArrowLeftCenterX = LevelBarCenterX - LevelTextWidth / 2f - LevelBarGap - LevelArrowSize / 2f;
+    private const float LevelArrowRightCenterX = LevelBarCenterX + LevelTextWidth / 2f + LevelBarGap + LevelArrowSize / 2f;
+    private const float LevelLockCenterX = LevelArrowLeftCenterX - LevelArrowSize / 2f - LevelBarGap - LevelLockSlotWidth / 2f;
+    private const float LevelButtonHitRadius = 52f;
+
+    private static readonly float[] MonsterCentersX = { 375f, 540f, 705f };
+    private const float MonsterCenterY = 450f;
+    private const float MonsterWidth = 260f;
+    private const float MonsterHeight = 180f;
+    private const float MonsterHpBarWidth = 160f;
+
+    private static readonly PointF[] EquipmentSlots =
+    {
+        new(275f, 964f),
+        new(275f, 1200f),
+        new(883f, 964f),
+        new(883f, 1200f),
+        new(555f, 1380f),
+    };
+    private const float EquipmentRadius = 82f;
+
+    private const float PlayerImageX = 415f;
+    private const float PlayerImageY = 820f;
+    private const float PlayerImageWidth = 280f;
+    private const float PlayerImageHeight = 390f;
+    private const float PlayerCenterX = PlayerImageX + PlayerImageWidth / 2f;
+    private const float PlayerCenterY = PlayerImageY + PlayerImageHeight / 2f;
+
+    private const float StatsTextY = 1282f;
+
+    private const float ButtonWidth = 290f;
+    private const float ButtonIconY = 1566f;
+    // 图标与文字作为整体：统一图标尺寸，文字紧贴其下并水平居中。
+    private const float ButtonIconSize = 136f;
+    private const float ButtonLabelY = 1740f;
+    private static readonly float[] ButtonX = { 80f, 395f, 710f };
+    private static readonly string[] ButtonLabels = { "装备", "家园", "地图" };
+
+    // —— 个人信息面板（布局参考 res/pic/grxx.png）——
+    private const float ProfilePanelX = 90f;
+    private const float ProfilePanelY = 150f;
+    private const float ProfilePanelWidth = 900f;
+    private const float ProfilePanelHeight = 1600f;
+    private const float ProfileCloseCenterX = 965f;
+    private const float ProfileCloseCenterY = 192f;
+    private const float ProfileCloseHitRadius = 38f;
+    private const float ProfilePortraitX = 130f;
+    private const float ProfilePortraitY = 200f;
+    private const float ProfilePortraitWidth = 340f;
+    private const float ProfilePortraitHeight = 360f;
+    private const float ProfileInfoX = 520f;
+    private const float ProfileInfoY = 200f;
+    private const float ProfileInfoWidth = 420f;
+    private const float ProfileInfoHeight = 360f;
+    private const float ProfileWeaponCenterY = 660f;
+    private const float ProfileWeaponRadius = 68f;
+    private static readonly float[] ProfileWeaponCentersX = { 220f, 380f, 540f, 700f, 860f };
+    // 功能按钮栏：武器栏下方独立一行，4 个圆均匀分布，第一个是「增幅」。
+    private const int ProfileFunctionButtonCount = 4;
+    private const float ProfileFunctionButtonRadius = 55f;
+    private const float ProfileFunctionButtonCenterY = 810f;
+    // 面板内边距 → 4 个圆在可用宽度内均分（居中 + 半步进）。
+    private const float ProfileFunctionButtonInnerPadX = 70f;
+
+    private const float ProfileBackpackX = 150f;
+    private const float ProfileBackpackY = 970f;
+    private const float ProfileBackpackWidth = 790f;
+    private const float ProfileBackpackHeight = 760f;
+    private const int BackpackColumns = 6;
+    private const int BackpackSlotCount = 60;
+    private const float BackpackSlotSize = 110f;
+    private const float BackpackSlotGap = 22f;
+    private const int PlayerLevel = 1;
+    private const string PlayerNickname = "测试";
+
+    // —— 武器详情 / 更换装备弹窗 ——
+    private const float WeaponInfoWidth = 720f;
+    private const float WeaponInfoHeight = 900f;
+    private const float WeaponInfoX = (DesignWidth - WeaponInfoWidth) / 2f;
+    private const float WeaponInfoY = 500f;
+    private const float WeaponInfoCloseCenterX = WeaponInfoX + WeaponInfoWidth - 46f;
+    private const float WeaponInfoCloseCenterY = WeaponInfoY + 46f;
+    private const float WeaponInfoButtonWidth = 250f;
+    private const float WeaponInfoButtonHeight = 92f;
+    private const float WeaponInfoButtonY = WeaponInfoY + WeaponInfoHeight - 108f;
+    private const float WeaponPickerWidth = 720f;
+    private const float WeaponPickerHeight = 800f;
+    private const float WeaponPickerX = (DesignWidth - WeaponPickerWidth) / 2f;
+    private const float WeaponPickerY = 520f;
+    private const float WeaponPickerRowHeight = 140f;
+    private const int WeaponPickerMaxRows = 4;
+    // 拖动判定：位移超过该距离才算拖动，否则视为点击。
+    private const float WeaponDragThreshold = 18f;
+
+    // —— 形象选择弹窗（个人信息里点击主角立绘打开）——
+    private const float AvatarPickerWidth = 760f;
+    private const float AvatarPickerHeight = 420f;
+    private const float AvatarPickerX = (DesignWidth - AvatarPickerWidth) / 2f;
+    private const float AvatarPickerY = 720f;
+    private const float AvatarPickerSlotSize = 150f;
+    private const float AvatarPickerSlotGap = 28f;
+
+    // —— 增幅面板：纵向 5 行 × 3 列布局 ——
+    private const float AmplifyPanelX = 90f;
+    private const float AmplifyPanelY = 150f;
+    private const float AmplifyPanelWidth = 900f;
+    private const float AmplifyPanelHeight = 1600f;
+    private const float AmplifyPerLevel = 0.1f;
+    // 纵向 5 行参数。
+    private const float AmplifyRowTopY = 470f;
+    private const float AmplifyRowStepY = 260f;
+    private const float AmplifyRowEquipR = 72f;
+    private const float AmplifyRowCtrlR = 28f;
+    private const float AmplifyRowLvR = 46f;
+    // 三列中心 X（相对 AmplifyPanelX）。
+    private const float AmplifyRowEquipColCenterX = AmplifyPanelX + 320f;
+    private const float AmplifyRowLvColCenterX = AmplifyPanelX + 590f;
+    // +/- 按钮与装备大圆的间距。
+    private const float AmplifyRowCtrlGapX = AmplifyRowEquipR + AmplifyRowCtrlR + 30f;
+
+    // —— 强化面板（布局参考 res/pic/qhjm.png）——
+    private const float EnhancePanelX = 90f;
+    private const float EnhancePanelY = 150f;
+    private const float EnhancePanelWidth = 900f;
+    private const float EnhancePanelHeight = 1600f;
+    private const float EnhanceBoxY = 280f;
+    private const float EnhanceBoxWidth = 290f;
+    private const float EnhanceBoxHeight = 320f;
+    private const float EnhanceBeforeX = 150f;
+    private const float EnhanceAfterX = 640f;
+    private const float EnhanceArrowCenterX = 540f;
+    private const float EnhanceArrowCenterY = 440f;
+    private const float EnhanceArrowWidth = 150f;
+    private const float EnhanceArrowHeight = 96f;
+    private const float EnhanceCostCenterY = 760f;
+    // 主按钮：左半「强化」占 70%，右半当前倍率占 30%，中央竖线分隔。宽 420 / 高 72。
+    private const float EnhanceConfirmX = 330f;
+    private const float EnhanceConfirmY = 810f;
+    private const float EnhanceConfirmWidth = 420f;
+    private const float EnhanceConfirmHeight = 72f;
+    // 左/右半边界（左 70% = 294f，右 30% = 126f）。
+    private const float EnhanceConfirmMidX = EnhanceConfirmX + EnhanceConfirmWidth * 0.7f;
+    // 倍率菜单（4 个：MAX / x100 / x10 / x1，点击右半展开）。
+    private const float EnhanceMenuBtnH = 44f;
+    private const float EnhanceMenuBtnGap = 4f;
+    private const int EnhanceMenuBtnCount = 4;
+    private static float EnhanceMenuX => EnhanceConfirmMidX;
+    private static float EnhanceMenuWidth => EnhanceConfirmX + EnhanceConfirmWidth - EnhanceConfirmMidX;
+    private static float EnhanceMenuBottomY => EnhanceConfirmY;
+    private static float EnhanceMenuTopY =>
+        EnhanceMenuBottomY - EnhanceMenuBtnCount * EnhanceMenuBtnH - (EnhanceMenuBtnCount - 1) * EnhanceMenuBtnGap;
+    private const float EnhanceBackpackX = 150f;
+    private const float EnhanceBackpackY = 1020f;
+    private const float EnhanceBackpackWidth = 780f;
+    private const float EnhanceBackpackHeight = 680f;
+    private const int EnhanceBackpackColumns = 5;
+    private const float EnhanceSlotSize = 130f;
+    private const float EnhanceSlotGap = 20f;
+    private const long EnhanceBaseCost = 10L;
+    /// <summary>强化面板装备背包纵向滚动偏移（设计像素，向上为负）。</summary>
+    private static float enhanceBackpackScrollOffset;
+    // 第二关后引导玩家达到的目标强化等级。
+    private const int EnhanceGuideLevel = 3;
+    // 强化引导露出区域：上方展示魔法少女与对话，底部露出装备按钮。
+    private const float GuideClearX = 60f;
+    private const float GuideClearY = 460f;
+    private const float GuideClearWidth = 960f;
+    private const float GuideClearHeight = 620f;
+    private const float GuideButtonClearX = 50f;
+    private const float GuideButtonClearY = 1500f;
+    private const float GuideButtonClearWidth = 370f;
+    private const float GuideButtonClearHeight = 320f;
+    // 第一关宝箱引导挖洞区域，对齐标注的蓝色框。
+    private const float ChestGuideHoleX = 285f;
+    private const float ChestGuideHoleY = 381f;
+    private const float ChestGuideHoleWidth = 554f;
+    private const float ChestGuideHoleHeight = 540f;
+
+    // —— 第 1 章起的左右功能栏：右侧放设置图标，左侧暂时留空占位 ——
+    private const float SideBarWidth = 76f;
+    private const float SideBarLeftX = 10f;
+    private const float SideBarRightX = DesignWidth - 10f - SideBarWidth;
+    private const float SideBarTop = 300f;
+    private const float SideBarHeight = 1120f;
+    private const float SideIconSize = 58f;
+    private const float SideIconCenterY = SideBarTop + 64f;
+    private const float SettingsIconCenterX = SideBarRightX + SideBarWidth / 2f;
+    private const float SettingsIconCenterY = SideIconCenterY;
+    private const float SideIconHitRadius = 46f;
+
+    // —— 设置面板 ——
+    private const float SettingsPanelX = 220f;
+    private const float SettingsPanelY = 720f;
+    private const float SettingsPanelWidth = 640f;
+    private const float SettingsPanelHeight = 380f;
+    private const float SettingsCheckboxX = SettingsPanelX + 90f;
+    private const float SettingsCheckboxY = SettingsPanelY + 160f;
+    private const float SettingsCheckboxSize = 52f;
+    private const float SettingsCloseCenterX = SettingsPanelX + SettingsPanelWidth - 46f;
+    private const float SettingsCloseCenterY = SettingsPanelY + 46f;
+
+    private const float PopupWidth = 640f;
+    private const float PopupX = (DesignWidth - PopupWidth) / 2f;
+
+    // —— 死亡弹窗：纵向排列三个选项 ——
+    private const float DeadPopupHeight = 620f;
+    private const float DeadPopupY = (DesignHeight - DeadPopupHeight) / 2f;
+    private const float DeadButtonWidth = 460f;
+    private const float DeadButtonHeight = 104f;
+    private const float DeadButtonGap = 26f;
+    private const float DeadButtonX = (DesignWidth - DeadButtonWidth) / 2f;
+    private const float DeadButtonTop = DeadPopupY + 190f;
+    private static readonly string[] DeadButtonTexts = { "重新挑战", "返回上一关", "强化装备" };
+
+    // —— 战斗数值 ——
+    private const int BasePlayerMaxHp = 50;
+    private const int BasePlayerAttack = 10;
+    private const int SlimeMaxHp = 20;
+    private const int SlimeAttack = 10;
+    private const int EliteSlimeMaxHp = 50;
+    private const int EliteSlimeAttack = 50;
+    private const int ChestCoinReward = 100;
+    // 0-3 通关额外奖励金币；第 1 章每关奖励从 300 起，每关再多 100。
+    private const long FinalTutorialCoinReward = 200L;
+    private const long ChapterOneBaseCoinReward = 300L;
+    private const long ChapterOneCoinStep = 100L;
+    private const int TutorialLevelCount = 3;
+    // 章节：第 0 章为新手教程「？？？」，第 1 章「初始之地」关卡数不限。
+    private const string TutorialChapterName = "？？？";
+    private const string ChapterOneName = "初始之地";
+    private const int ChapterOneSlimeAttack = 15;
+    private const int ChapterOneSlimeMaxHp = 30;
+    private const int ChapterOneEliteAttack = 50;
+    private const int ChapterOneEliteMaxHp = 100;
+    // 第 1 章怪物属性：每关增长 60%，每 5 关（第 5、10、15…关）增长 100%。
+    private const double ChapterOneStatGrowth = 1.6;
+    private const double ChapterOneMilestoneGrowth = 2.0;
+    private const int ChapterOneGrowthMilestone = 5;
+    // 第 1 章击败单只怪物直接获得本关通关奖励的 20%，并在 90%~110% 之间浮动。
+    private const double ChapterOneKillRewardRatio = 0.2;
+    private const double ChapterOneKillRewardVariance = 0.1;
+    private const long AttackDurationMs = 420;
+    private const long SwordAttackDurationMs = 1000;
+    private const float SwordFirstEndProgress = 0.45f;
+    private const float SwordImpactProgress = 0.57f;
+    // 回收段在 80% 进度时结束，让剑更快回到装备位。
+    private const float SwordReturnEndProgress = 0.8f;
+    // 简易魔法杖：先在装备栏转一圈并放大 100%，再向所有怪物发射魔法弹。
+    // 旋转时长约 325ms（原 650ms 提速 100%）；飞弹飞行约 240ms（原 312ms 提速 30%）。
+    private const long WandAttackDurationMs = 720;
+    private const float WandSpinDurationMs = 325f;
+    private const float WandFireAtMs = 429f;
+    private const float WandBoltEndAtMs = 669f;
+    private const float WandSpinEndProgress = WandSpinDurationMs / WandAttackDurationMs;
+    private const float WandFireProgress = WandFireAtMs / WandAttackDurationMs;
+    private const float WandBoltEndProgress = WandBoltEndAtMs / WandAttackDurationMs;
+    private const float WandBoltSize = 84f;
+    private const long AutoAttackDelayMs = 300;
+    private const long HitShakeDurationMs = 260;
+    // 扣血飘字：在受击位置向上飘并淡出。
+    private const long DamageNumberDurationMs = 800;
+    private const float DamageNumberRise = 110f;
+    // Canvas 旋转使用角度制：顺时针 60 度。
+    private const float SwordBaseAngle = 60f;
+    private const float SwordSlotWidth = 210f;
+    private const float SwordSlotHeight = 77f;
+    private const long LevelClearDelayMs = 700;
+    private const long ChestDropDurationMs = 600;
+    private const float ChestDropDistance = 260f;
+    private const long ChestSwayPeriodMs = 2600;
+    private const long ChestSwayWindowMs = 620;
+    private const long ChestOpenDurationMs = 460;
+    private const long ItemRevealGrowMs = 420;
+    private const long ItemFlyDurationMs = 460;
+    // 奖励弹窗：按画布实际尺寸居中显示“恭喜获得”和奖励内容。
+    private const float RewardPopupWidth = 680f;
+    private const float RewardPopupHeight = 720f;
+    // 以下偏移量均为设计尺寸，绘制时按画布缩放比例换算。
+    private const float RewardPopupTitleOffset = 100f;
+    private const float RewardPopupAmountOffset = 580f;
+    private const float RewardPopupHintOffset = 656f;
+    private const float RewardCenterY = DesignHeight / 2f;
+    private const float RewardWidth = 480f;
+    private const float RewardHeight = 176f;
+    // 金币展示尺寸与右上角金币计数位置。
+    private const float CoinRewardWidth = 400f;
+    private const float CoinRewardHeight = 228f;
+    private const float CrystalRewardWidth = 440f;
+    private const float CrystalRewardHeight = 265f;
+    private const float CoinCounterIconX = 880f;
+    private const float CoinCounterIconY = 96f;
+    private const float CoinCounterIconWidth = 92f;
+    private const float CoinCounterIconHeight = 52f;
+    // 金币获得提示：只在获得时显示“+100”，随后淡出。
+    private const long CoinGainDurationMs = 1400;
+    private const long WalkDurationMs = 1000;
+    private const long MonsterDropDurationMs = 520;
+    private const long MonsterDropStaggerMs = 130;
+    private const float MonsterDropDistance = 640f;
+    private const long MonsterExitDurationMs = 460;
+    private const long MonsterExitStaggerMs = 90;
+    private const float MonsterExitDistance = 720f;
+    private const float DecorPeriod = 560f;
+
+    // 第一关宝箱位置（怪物区域下方）
+    private const float ChestCenterX = 555f;
+    private const float ChestCenterY = 640f;
+    private const float ChestWidth = 260f;
+    private const float ChestHeight = 178f;
+
+    private static readonly List<Monster> monsters = new();
+    private static readonly List<Equipment> ownedEquipment = new();
+    private static readonly List<DamageNumber> damageNumbers = new();
+    // 5 个装备槽：攻击时按 0~4 的顺序轮换，每轮每把武器只使用一次。
+    private static readonly Equipment?[] equippedSlots = new Equipment?[5];
+    private static readonly HashSet<Equipment> usedThisCycle = new();
+    private static readonly List<Monster> boltTargets = new();
+    private static readonly Random CoinRandom = new();
+    private static int weaponCursor;
+    private static Equipment? attackWeapon;
+    // 玩家点击怪物指定的目标：单体攻击优先攻击它。
+    private static Monster? markedTarget;
+    // 标记怪物在当前关卡怪物列表中的位置下标，跨关卡保留，下一关默认选同样位置的怪物。
+    private static int markedMonsterIndex = -1;
+    // 拖动交换武器与武器详情 / 更换装备弹窗。
+    private static int dragSlotIndex = -1;
+    private static bool dragActive;
+    private static bool dragFromProfile;
+    private static float dragStartX;
+    private static float dragStartY;
+    private static float dragX;
+    private static float dragY;
+    private static int weaponInfoSlot = -1;
+    private static int weaponPickerSlot = -1;
+    // 当前章节：0 = 新手教程「？？？」，1 = 初始之地（关卡数不限）。
+    private static int chapter;
+    private static int levelIndex;
+    private static int playerHp = BasePlayerMaxHp;
+    private static int playerMaxHp = BasePlayerMaxHp;
+    private static int playerAttack = BasePlayerAttack;
+    // 当前主角形象索引：默认 002（索引 1），可在角色信息弹窗中点击立绘切换。
+    private static int playerImageIndex = 1;
+    private static RewardKind rewardKind;
+    // 本次宝箱奖励附带的金币数量（0 表示没有金币）。
+    private static long rewardCoins;
+    private static long coinCount;
+    private static int diamondCount;
+    private static int crystalCount;
+    private static bool enhanceGuideDone;
+    private static bool levelLocked;
+    private static int maxUnlockedLevel;
+    private static int pendingLevelIndex;
+    private static bool levelSwitchQueued;
+    private static long monsterExitStartedMs;
+    private static Phase phase = Phase.Idle;
+    private static Monster? attackTarget;
+    private static long attackStartedMs;
+    private static bool attackImpactApplied;
+    private static long nextAttackMs;
+    private static long hitShakeStartedMs;
+    private static Monster? hitMonster;
+    private static long levelClearStartedMs;
+    private static long chestDropStartedMs;
+    private static long chestReadyStartedMs;
+    private static long chestOpeningStartedMs;
+    private static long itemRevealStartedMs;
+    private static long itemFlyStartedMs;
+    private static long walkStartedMs;
+    private static long dropStartedMs;
+    private static bool profileOpen;
+    private static float profileScroll;
+    private static bool profileDragging;
+    private static float profileDragLastY;
+    // 个人信息里点击主角立绘后弹出的形象选择窗。
+    private static bool avatarPickerOpen;
+    private static bool enhanceOpen;
+    private static bool enhanceDragging;
+    private static float enhanceDragLastY;
+    private static float enhanceDragStartX;
+    private static float enhanceDragStartY;
+    // 增幅面板：给装备栏分配增幅水晶点数。
+    private static bool amplifyOpen;
+    private static int amplifyCrystalCount;
+    // 5 个装备栏各自的增幅等级（每级 +10%），总和不能超过增幅水晶数量。
+    private static readonly int[] slotAmplifyLevels = new int[5];
+    // 记录已经首次通关的关卡下标，避免重复获得增幅水晶。
+    private static readonly HashSet<int> firstClearedLevels = new();
+    // 强化面板中选中的武器（默认第一把已装备武器）。
+    private static Equipment? enhanceSelectedWeapon;
+    // 强化面板倍率选择：1 / 10 / 100 / 1000 / 0(MAX)；主按钮右半显示对应标签。
+    private static int enhanceSelectedMultiplier = 1;
+    // 主按钮右半被点中展开倍率竖列（1-1 之后、非引导阶段才允许展开）。
+    private static bool enhanceMultiplierExpanded;
+    private static bool settingsOpen;
+    // 设置项：跳过宝箱动画，直接展示奖励入包。
+    private static bool skipChestAnimation;
+    private static long coinGainAmount;
+    private static long coinGainShownMs;
+    // 获得增幅水晶时右上角短暂提示的数值与时间。
+    private static int amplifyGainAmount;
+    private static long amplifyGainShownMs;
+
+    private static float MaxProfileScroll =>
+        BackpackSlotCount / BackpackColumns * BackpackSlotSize +
+        (BackpackSlotCount / BackpackColumns - 1) * BackpackSlotGap -
+        (ProfileBackpackHeight - 40f);
+
+    /// <summary>新手剑当前是否装备在某个槽位。</summary>
+    private static bool HasNoviceSword => equippedSlots.Contains(NoviceSword);
+
+    /// <summary>强化面板当前作用的武器：优先玩家点选的武器，否则按槽位顺序取第一把。</summary>
+    private static Equipment? EnhanceTarget => equippedSlots.FirstOrDefault(weapon => weapon != null);
+
+    /// <summary>强化面板当前选中的武器；选中项失效时回退到第一把已装备或已拥有的武器。</summary>
+    private static Equipment? EnhanceSelectedWeapon =>
+        enhanceSelectedWeapon != null && ownedEquipment.Contains(enhanceSelectedWeapon)
+            ? enhanceSelectedWeapon
+            : EnhanceTarget ?? ownedEquipment.FirstOrDefault();
+
+    /// <summary>本次攻击的命中时机（进度比例），不同武器节奏不同。</summary>
+    private static float AttackImpactProgress
+    {
+        get
+        {
+            if (attackWeapon is null)
+            {
+                return 0.5f;
+            }
+
+            return attackWeapon == MagicWand ? WandFireProgress : SwordImpactProgress;
+        }
+    }
+
+    /// <summary>关卡信息显示的目标关：开始转场后立即显示目标关卡。</summary>
+    private static int DisplayLevelIndex =>
+        levelSwitchQueued || phase == Phase.MonsterExit || phase == Phase.Walking
+            ? pendingLevelIndex
+            : levelIndex;
+
+    /// <summary>当前章节名：顶部关卡信息里跟在「0-1」后面的文字。</summary>
+    private static string ChapterName => chapter == 0 ? TutorialChapterName : ChapterOneName;
+
+    /// <summary>顶部关卡信息文字，例如「0-1 ？？？」「1-3 初始之地」。</summary>
+    private static string LevelLabel => chapter + "-" + (DisplayLevelIndex + 1) + " " + ChapterName;
+
+    /// <summary>是否可以显示多级强化竖列按钮：第 1 章（含 1-1）之后，且不在强化引导阶段。</summary>
+    private static bool CanShowBatchButtons => chapter >= 1 && phase != Phase.EnhanceGuide;
+
+    /// <summary>当前选中的主角形象。</summary>
+    private static GameCore.ResourceType.Image PlayerImage => PlayerImages[playerImageIndex];
+
+    public static void OnRegisterGameClass()
+    {
+        Game.OnGameUIInitialization += Start;
+        Game.OnGameEnd += Stop;
+    }
+
+    private static void Start()
+    {
+        if (Game.GameModeLink != ScopeData.GameDataGameMode.MapGameMode)
+        {
+            return;
+        }
+
+        var controls = CanvasProjectData.UI.Data?.CreateDefaultUI();
+        page = controls?.OfType<Page>().FirstOrDefault();
+        canvas = page?.FindChild("GameCanvas") as Canvas;
+        if (canvas is null)
+        {
+            Game.Logger.LogError("MainPage 中没有找到 GameCanvas，请检查 CanvasProjectData 中的控件定义。");
+            return;
+        }
+
+        LoadFont();
+        ResetPlayer();
+        LoadLevel(0);
+        // 开局先停在引导，点击后再开始战斗。
+        phase = Phase.IntroGuide;
+
+        canvas.CoordinateMode = CanvasCoordinateMode.DesignResolution;
+        canvas.AutoUpdateResolutionOnResize = true;
+        canvas.OnRender += Draw;
+        canvas.OnPointerPressed += OnPointerPressed;
+        canvas.OnPointerCapturedMove += OnPointerMoved;
+        canvas.OnPointerReleased += OnPointerReleased;
+    }
+
+    private static void LoadFont()
+    {
+        fontId = Canvas.FindFont("GameFont");
+        if (fontId >= 0)
+        {
+            return;
+        }
+
+        fontId = Canvas.CreateFont("GameFont", "font/regular/regular.otf");
+        if (fontId < 0)
+        {
+            fontId = Canvas.CreateFont("GameFont", "ui/font/regular/regular.otf");
+        }
+        if (fontId < 0)
+        {
+            Game.Logger.LogError("CanvasGame: 中文字体加载失败，界面文字将无法显示。");
+        }
+    }
+
+    private static void LoadLevel(int index)
+    {
+        levelIndex = chapter == 0
+            ? Math.Clamp(index, 0, TutorialLevelCount - 1)
+            : Math.Max(0, index);
+        // 到达过的关卡视为已解锁，可用箭头选关。
+        maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex);
+        monsters.Clear();
+        if (chapter == 0)
+        {
+            // 怪物居中排列：1 只居中，2 只并列居中，3 只横向均分。
+            var centers = levelIndex switch
+            {
+                0 => new[] { 540f },
+                1 => new[] { 400f, 680f },
+                _ => MonsterCentersX,
+            };
+            for (var i = 0; i < centers.Length; i++)
+            {
+                // 0-3 中间那只为精英史莱姆：攻击 50、生命 50。
+                var isElite = levelIndex == 2 && i == 1;
+                monsters.Add(new Monster
+                {
+                    CenterX = centers[i],
+                    IsElite = isElite,
+                    Attack = isElite ? EliteSlimeAttack : SlimeAttack,
+                    MaxHp = isElite ? EliteSlimeMaxHp : SlimeMaxHp,
+                    Hp = isElite ? EliteSlimeMaxHp : SlimeMaxHp,
+                });
+            }
+        }
+        else
+        {
+            // 初始之地：每关 2 只史莱姆 + 中间 1 只精英，默认每关增长 60%，
+            // 每 5 关（第 5、10、15…关）这一步增长 100%。
+            var growth = 1.0;
+            for (var step = 1; step <= levelIndex; step++)
+            {
+                growth *= step % ChapterOneGrowthMilestone == 0
+                    ? ChapterOneMilestoneGrowth
+                    : ChapterOneStatGrowth;
+            }
+
+            var slimeAttack = (int)Math.Round(ChapterOneSlimeAttack * growth, MidpointRounding.AwayFromZero);
+            var slimeMaxHp = (int)Math.Round(ChapterOneSlimeMaxHp * growth, MidpointRounding.AwayFromZero);
+            var eliteAttack = (int)Math.Round(ChapterOneEliteAttack * growth, MidpointRounding.AwayFromZero);
+            var eliteMaxHp = (int)Math.Round(ChapterOneEliteMaxHp * growth, MidpointRounding.AwayFromZero);
+            for (var i = 0; i < MonsterCentersX.Length; i++)
+            {
+                var isElite = i == 1;
+                monsters.Add(new Monster
+                {
+                    CenterX = MonsterCentersX[i],
+                    IsElite = isElite,
+                    Attack = isElite ? eliteAttack : slimeAttack,
+                    MaxHp = isElite ? eliteMaxHp : slimeMaxHp,
+                    Hp = isElite ? eliteMaxHp : slimeMaxHp,
+                });
+            }
+        }
+        phase = Phase.Idle;
+        attackTarget = null;
+        // 跨关保留标记位置：下一关默认选同样位置的怪物；该位置没有怪物则清空。
+        markedTarget = markedMonsterIndex >= 0 && markedMonsterIndex < monsters.Count
+            ? monsters[markedMonsterIndex]
+            : null;
+        attackImpactApplied = false;
+        damageNumbers.Clear();
+        // 进入新一波怪物时回满血量。
+        playerHp = playerMaxHp;
+        // 每关都从第一个武器栏开始释放技能。
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+        nextAttackMs = Environment.TickCount64 + AutoAttackDelayMs;
+    }
+
+    private static void StartAttack()
+    {
+        // 单体攻击优先攻击玩家点击标记的怪物，标记失效时按从左到右选择。
+        attackTarget = markedTarget != null && markedTarget.IsAlive
+            ? markedTarget
+            : monsters.FirstOrDefault(monster => monster.IsAlive);
+        if (attackTarget is null)
+        {
+            return;
+        }
+
+        attackWeapon = PickNextWeapon();
+        boltTargets.Clear();
+        phase = Phase.Attacking;
+        attackStartedMs = Environment.TickCount64;
+        attackImpactApplied = false;
+    }
+
+    /// <summary>按装备槽顺序取出本次要使用的武器；一轮用完后清空记录开始下一轮。</summary>
+    private static Equipment? PickNextWeapon()
+    {
+        var weapon = FindUnusedWeapon();
+        if (weapon != null)
+        {
+            return weapon;
+        }
+
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+        return FindUnusedWeapon();
+    }
+
+    private static Equipment? FindUnusedWeapon()
+    {
+        for (var step = 0; step < equippedSlots.Length; step++)
+        {
+            var index = (weaponCursor + step) % equippedSlots.Length;
+            var weapon = equippedSlots[index];
+            if (weapon is null || usedThisCycle.Contains(weapon))
+            {
+                continue;
+            }
+
+            usedThisCycle.Add(weapon);
+            weaponCursor = (index + 1) % equippedSlots.Length;
+            return weapon;
+        }
+
+        return null;
+    }
+
+    private static void ApplyAttackImpact()
+    {
+        if (attackTarget is null)
+        {
+            return;
+        }
+
+        var nowMs = Environment.TickCount64;
+        if (attackWeapon == MagicWand)
+        {
+            // 魔法杖：对所有存活怪物释放攻击力 50% 的魔法弹，并各自反击一次。
+            var boltDamage = Math.Max(1, (int)Math.Round(playerAttack * 0.5f));
+            var counterTotal = 0;
+            var killCoinGain = 0L;
+            boltTargets.Clear();
+            foreach (var monster in monsters.Where(monster => monster.IsAlive))
+            {
+                boltTargets.Add(monster);
+                monster.Hp = Math.Max(0, monster.Hp - boltDamage);
+                hitMonster = monster;
+                hitShakeStartedMs = nowMs;
+                counterTotal += monster.Attack;
+                if (!monster.IsAlive)
+                {
+                    killCoinGain += GetMonsterKillCoinReward();
+                    if (monster == markedTarget)
+                    {
+                        markedTarget = null;
+                    }
+                }
+                damageNumbers.Add(new DamageNumber
+                {
+                    Value = boltDamage,
+                    X = monster.CenterX,
+                    Y = MonsterCenterY - MonsterHeight / 2f + 40f,
+                    StartMs = nowMs,
+                });
+            }
+
+            // 群体武器施法时主角承受的反击伤害减半。
+            var counterDamage = (int)Math.Round(counterTotal * 0.5f, MidpointRounding.AwayFromZero);
+            if (counterDamage > 0)
+            {
+                playerHp = Math.Max(0, playerHp - counterDamage);
+                damageNumbers.Add(new DamageNumber
+                {
+                    Value = counterDamage,
+                    X = PlayerCenterX + 90f,
+                    Y = PlayerImageY + 120f,
+                    StartMs = nowMs,
+                });
+            }
+
+            AwardMonsterKillCoins(killCoinGain);
+            return;
+        }
+
+        attackTarget.Hp = Math.Max(0, attackTarget.Hp - playerAttack);
+        hitMonster = attackTarget;
+        hitShakeStartedMs = nowMs;
+
+        if (!attackTarget.IsAlive)
+        {
+            AwardMonsterKillCoins(GetMonsterKillCoinReward());
+            if (attackTarget == markedTarget)
+            {
+                markedTarget = null;
+            }
+        }
+
+        // 攻击必然互相扣血：即使本次攻击把怪物打死，主角也要承受该怪物的伤害。
+        playerHp = Math.Max(0, playerHp - attackTarget.Attack);
+
+        // 双方扣血都飘一个数字，数值就是本次实际扣掉的血量。
+        damageNumbers.Add(new DamageNumber
+        {
+            Value = playerAttack,
+            X = attackTarget.CenterX,
+            Y = MonsterCenterY - MonsterHeight / 2f + 40f,
+            StartMs = nowMs,
+        });
+        damageNumbers.Add(new DamageNumber
+        {
+            Value = attackTarget.Attack,
+            X = PlayerCenterX + 90f,
+            Y = PlayerImageY + 120f,
+            StartMs = nowMs,
+        });
+    }
+
+    /// <summary>第 1 章击败单只怪物的金币：本关通关奖励的 20%，上下浮动 10%。</summary>
+    private static long GetMonsterKillCoinReward()
+    {
+        if (chapter != 1)
+        {
+            return 0L;
+        }
+
+        var levelReward = ChapterOneBaseCoinReward + ChapterOneCoinStep * levelIndex;
+        var baseReward = levelReward * ChapterOneKillRewardRatio;
+        var factor = 1.0 + (CoinRandom.NextDouble() * 2.0 - 1.0) * ChapterOneKillRewardVariance;
+        return Math.Max(1L, (long)Math.Round(baseReward * factor, MidpointRounding.AwayFromZero));
+    }
+
+    /// <summary>击败怪物的金币直接加到余额，并在右上角显示 +N，不播放掉落动画。</summary>
+    private static void AwardMonsterKillCoins(long amount)
+    {
+        if (amount <= 0L)
+        {
+            return;
+        }
+
+        coinCount += amount;
+        coinGainAmount = amount;
+        coinGainShownMs = Environment.TickCount64;
+    }
+
+    /// <summary>
+    /// 关卡首次被清空时结算：解锁下一关（上锁后也允许点右箭头前进），
+    /// 尾号为 5 或 0 的关卡首次通关额外获得 1 个增幅水晶，重复刷不再获得。
+    /// </summary>
+    private static void OnLevelCleared()
+    {
+        // 通关即视为到达，下一关解锁，即便当前处于上锁循环也能用右箭头前进。
+        maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex + 1);
+
+        if (firstClearedLevels.Contains(levelIndex))
+        {
+            return;
+        }
+
+        firstClearedLevels.Add(levelIndex);
+        // 关卡编号（1 起）尾号为 5 或 0：1-5、1-10、1-15……
+        if ((levelIndex + 1) % 5 == 0)
+        {
+            amplifyCrystalCount += 1;
+            amplifyGainAmount = 1;
+            amplifyGainShownMs = Environment.TickCount64;
+        }
+    }
+
+    private static void UpdatePhase(long nowMs)
+    {
+        // 开局引导与赠杖引导期间暂停战斗，等待玩家点击。
+        if (phase == Phase.IntroGuide || phase == Phase.WeaponGiftGuide)
+        {
+            return;
+        }
+
+        if (phase == Phase.Idle)
+        {
+            // 自动攻击：冷却结束后攻击最左侧存活怪物。
+            if (nowMs >= nextAttackMs && monsters.Any(monster => monster.IsAlive))
+            {
+                StartAttack();
+            }
+            return;
+        }
+
+        if (phase == Phase.Attacking)
+        {
+            var progress = GetAttackProgress(nowMs);
+            var impactAt = AttackImpactProgress;
+            if (!attackImpactApplied && progress >= impactAt)
+            {
+                ApplyAttackImpact();
+                attackImpactApplied = true;
+            }
+
+            if (progress < 1f)
+            {
+                return;
+            }
+
+            if (playerHp <= 0)
+            {
+                phase = Phase.Dead;
+                CloseProfile();
+                enhanceOpen = false;
+            }
+            else if (monsters.All(monster => !monster.IsAlive))
+            {
+                phase = Phase.LevelClear;
+                levelClearStartedMs = nowMs;
+                OnLevelCleared();
+            }
+            else
+            {
+                phase = Phase.Idle;
+                nextAttackMs = nowMs + AutoAttackDelayMs;
+            }
+        }
+        else if (phase == Phase.LevelClear && nowMs - levelClearStartedMs >= LevelClearDelayMs)
+        {
+            if (chapter == 1)
+            {
+                // 初始之地每关掉落金币宝箱：1-1 为 300，之后每关多 100。
+                BeginChestReward(
+                    RewardKind.Coins,
+                    ChapterOneBaseCoinReward + ChapterOneCoinStep * levelIndex,
+                    true,
+                    nowMs);
+            }
+            else if (levelIndex >= TutorialLevelCount - 1)
+            {
+                // 0-3 胜利后掉落突破水晶，并额外奖励 200 金币，开箱后结算教程。
+                BeginChestReward(RewardKind.Crystal, FinalTutorialCoinReward, true, nowMs);
+            }
+            else if (levelIndex == 0 && !HasNoviceSword)
+            {
+                // 0-1 引导宝箱必须点击打开，不参与跳过宝箱动画。
+                BeginChestReward(RewardKind.NoviceSword, 0L, false, nowMs);
+            }
+            else if (levelIndex == 1)
+            {
+                // 0-2 胜利后掉落宝箱，开箱获得 100 金币；锁定循环时可反复获取。
+                BeginChestReward(RewardKind.Coins, ChestCoinReward, true, nowMs);
+            }
+            else
+            {
+                // 先播放前进动画，再让下一关怪物从上方落下；锁定时重新加载当前关。
+                pendingLevelIndex = levelLocked ? levelIndex : levelIndex + 1;
+                BeginWalking();
+            }
+        }
+        else if (phase == Phase.ChestDrop && nowMs - chestDropStartedMs >= ChestDropDurationMs)
+        {
+            if (chapter == 1)
+            {
+                // 初始之地宝箱落下后自动打开，不需要点击。
+                phase = Phase.ChestOpening;
+                chestOpeningStartedMs = nowMs;
+            }
+            else
+            {
+                phase = Phase.ChestReady;
+                chestReadyStartedMs = nowMs;
+            }
+        }
+        else if (phase == Phase.ChestOpening && nowMs - chestOpeningStartedMs >= ChestOpenDurationMs)
+        {
+            phase = Phase.ItemReveal;
+            itemRevealStartedMs = nowMs;
+            // 奖励弹窗期间关闭其它面板，保证点击弹窗任意位置都能领奖。
+            CloseProfile();
+            enhanceOpen = false;
+            settingsOpen = false;
+        }
+        else if (phase == Phase.ItemFly && nowMs - itemFlyStartedMs >= ItemFlyDurationMs)
+        {
+            if (rewardKind == RewardKind.NoviceSword)
+            {
+                AcquireNoviceSword();
+            }
+            else if (rewardKind == RewardKind.Crystal)
+            {
+                crystalCount += 1;
+            }
+
+            if (rewardCoins > 0)
+            {
+                // 金币只增加余额，不常驻显示，只在获得时短暂提示加了多少。
+                coinCount += rewardCoins;
+                coinGainAmount = rewardCoins;
+                coinGainShownMs = nowMs;
+                rewardCoins = 0;
+            }
+            rewardKind = RewardKind.None;
+            // 宝箱奖励结算完成后再执行玩家在奖励阶段选择的关卡。
+            if (!levelSwitchQueued)
+            {
+                if (chapter == 1)
+                {
+                    // 初始之地清关直接前进，锁定时在当前关循环。
+                    pendingLevelIndex = levelLocked ? levelIndex : levelIndex + 1;
+                }
+                else if (chapter == 0 && !levelLocked && levelIndex == 1 && HasNoviceSword &&
+                    !enhanceGuideDone && NoviceSword.EnhanceLevel < EnhanceGuideLevel)
+                {
+                    // 第二关结束并领完金币后暂停游戏，引导强化武器到 3 级（仅新手教程）。
+                    pendingLevelIndex = levelIndex + 1;
+                    phase = Phase.EnhanceGuide;
+                    CloseProfile();
+                    enhanceOpen = false;
+                    return;
+                }
+                else if (chapter == 0 && levelIndex >= TutorialLevelCount - 1)
+                {
+                    // 0-3 收集突破水晶后结算教程；锁定时留在当前关继续循环。
+                    if (!levelLocked)
+                    {
+                        phase = Phase.TutorialClear;
+                        CloseProfile();
+                        enhanceOpen = false;
+                        return;
+                    }
+
+                    pendingLevelIndex = levelIndex;
+                }
+                else
+                {
+                    pendingLevelIndex = levelIndex + 1;
+                }
+            }
+            levelSwitchQueued = false;
+            BeginWalking();
+        }
+        else if (phase == Phase.Walking && nowMs - walkStartedMs >= WalkDurationMs)
+        {
+            LoadLevel(pendingLevelIndex);
+            phase = Phase.MonsterDrop;
+            dropStartedMs = nowMs;
+        }
+        else if (phase == Phase.MonsterExit &&
+                 nowMs - monsterExitStartedMs >= MonsterExitDurationMs + (monsters.Count - 1) * MonsterExitStaggerMs)
+        {
+            LoadLevel(pendingLevelIndex);
+            phase = Phase.MonsterDrop;
+            dropStartedMs = nowMs;
+        }
+        else if (phase == Phase.MonsterDrop &&
+                 nowMs - dropStartedMs >= MonsterDropDurationMs + (monsters.Count - 1) * MonsterDropStaggerMs)
+        {
+            phase = Phase.Idle;
+            nextAttackMs = nowMs + AutoAttackDelayMs;
+        }
+    }
+
+    private static void ReturnToPreviousLevel()
+    {
+        playerHp = playerMaxHp;
+        LoadLevel(Math.Max(0, levelIndex - 1));
+    }
+
+    /// <summary>死亡弹窗：重新挑战当前关 / 返回上一关 / 打开强化面板。</summary>
+    private static void HandleDeadPressed(float x, float y)
+    {
+        for (var i = 0; i < DeadButtonTexts.Length; i++)
+        {
+            var buttonY = DeadButtonTop + i * (DeadButtonHeight + DeadButtonGap);
+            if (x < DeadButtonX || x > DeadButtonX + DeadButtonWidth ||
+                y < buttonY || y > buttonY + DeadButtonHeight)
+            {
+                continue;
+            }
+
+            if (i == 0)
+            {
+                // 重新挑战：满血重载当前关，怪物重新从上落下。
+                LoadLevel(levelIndex);
+                phase = Phase.MonsterDrop;
+                dropStartedMs = Environment.TickCount64;
+            }
+            else if (i == 1)
+            {
+                ReturnToPreviousLevel();
+            }
+            else
+            {
+                // 关闭强化面板后仍停留在死亡弹窗。
+                OpenEnhance();
+            }
+            return;
+        }
+    }
+
+    /// <summary>进入第 1 章「初始之地」：从 1-1 开始，之后不能再回到第 0 章。</summary>
+    private static void EnterChapterOne()
+    {
+        chapter = 1;
+        maxUnlockedLevel = 0;
+        levelIndex = 0;
+        pendingLevelIndex = 0;
+        levelSwitchQueued = false;
+        levelLocked = false;
+        LoadLevel(0);
+        // 1-1 开始前暂停，由魔法少女赠送简易魔法杖。
+        phase = Phase.WeaponGiftGuide;
+    }
+
+    private static void ResetPlayer()
+    {
+        chapter = 0;
+        Array.Clear(equippedSlots);
+        ownedEquipment.Clear();
+        usedThisCycle.Clear();
+        boltTargets.Clear();
+        attackWeapon = null;
+        markedTarget = null;
+        markedMonsterIndex = -1;
+        weaponCursor = 0;
+        dragSlotIndex = -1;
+        dragActive = false;
+        dragFromProfile = false;
+        weaponInfoSlot = -1;
+        weaponPickerSlot = -1;
+        damageNumbers.Clear();
+        rewardKind = RewardKind.None;
+        rewardCoins = 0;
+        playerImageIndex = 1;
+        coinCount = 0;
+        diamondCount = 0;
+        crystalCount = 0;
+        NoviceSword.EnhanceLevel = 0;
+        NoviceSword.EnhanceCost = EnhanceBaseCost;
+        MagicWand.EnhanceLevel = 0;
+        MagicWand.EnhanceCost = EnhanceBaseCost;
+        enhanceGuideDone = false;
+        levelLocked = false;
+        maxUnlockedLevel = 0;
+        pendingLevelIndex = 0;
+        levelSwitchQueued = false;
+        profileOpen = false;
+        profileScroll = 0f;
+        profileDragging = false;
+        avatarPickerOpen = false;
+        enhanceOpen = false;
+        enhanceSelectedWeapon = null;
+        enhanceSelectedMultiplier = 1;
+        enhanceMultiplierExpanded = false;
+        amplifyOpen = false;
+        amplifyCrystalCount = 0;
+        amplifyGainAmount = 0;
+        Array.Clear(slotAmplifyLevels);
+        firstClearedLevels.Clear();
+        settingsOpen = false;
+        skipChestAnimation = false;
+        coinGainAmount = 0;
+        playerAttack = BasePlayerAttack;
+        playerMaxHp = BasePlayerMaxHp;
+        playerHp = BasePlayerMaxHp;
+    }
+
+    /// <summary>开启第一关宝箱：获得并装备新手剑，属性加在主角面板上。</summary>
+    private static void AcquireNoviceSword()
+    {
+        if (!ownedEquipment.Contains(NoviceSword))
+        {
+            ownedEquipment.Add(NoviceSword);
+        }
+
+        if (!HasNoviceSword)
+        {
+            EquipWeaponToFirstEmptySlot(NoviceSword);
+        }
+    }
+
+    /// <summary>把武器装备到指定槽位；若该武器已在其他槽位，先从原槽位移除。</summary>
+    private static void EquipWeapon(Equipment weapon, int slotIndex)
+    {
+        var existing = Array.IndexOf(equippedSlots, weapon);
+        if (existing >= 0)
+        {
+            equippedSlots[existing] = null;
+        }
+
+        equippedSlots[slotIndex] = weapon;
+        var oldMaxHp = playerMaxHp;
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerMaxHp, playerHp + Math.Max(0, playerMaxHp - oldMaxHp));
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+    }
+
+    private static void EquipWeaponToFirstEmptySlot(Equipment weapon)
+    {
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            if (equippedSlots[i] is null)
+            {
+                EquipWeapon(weapon, i);
+                return;
+            }
+        }
+    }
+
+    private static void UnequipWeapon(int slotIndex)
+    {
+        if (equippedSlots[slotIndex] is null)
+        {
+            return;
+        }
+
+        equippedSlots[slotIndex] = null;
+        RecalculatePlayerStats();
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+    }
+
+    private static void SwapEquipmentSlots(int from, int to)
+    {
+        if (from == to)
+        {
+            return;
+        }
+
+        (equippedSlots[from], equippedSlots[to]) = (equippedSlots[to], equippedSlots[from]);
+        usedThisCycle.Clear();
+    }
+
+    /// <summary>某槽位武器在当前强化与增幅下的实际攻击加成（增幅只对已装备的武器生效）。</summary>
+    private static int GetEffectiveAttackBonus(Equipment weapon, int slotIndex)
+    {
+        var mult = 1f + AmplifyPerLevel * slotAmplifyLevels[slotIndex];
+        return (int)Math.Round(weapon.AttackBonus * (weapon.EnhanceLevel + 1) * mult, MidpointRounding.AwayFromZero);
+    }
+
+    /// <summary>某槽位武器在当前强化与增幅下的实际生命加成。</summary>
+    private static int GetEffectiveMaxHpBonus(Equipment weapon, int slotIndex)
+    {
+        var mult = 1f + AmplifyPerLevel * slotAmplifyLevels[slotIndex];
+        return (int)Math.Round(weapon.MaxHpBonus * (weapon.EnhanceLevel + 1) * mult, MidpointRounding.AwayFromZero);
+    }
+
+    private static void RecalculatePlayerStats()
+    {
+        var attack = BasePlayerAttack;
+        var maxHp = BasePlayerMaxHp;
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            var weapon = equippedSlots[i];
+            if (weapon is null)
+            {
+                continue;
+            }
+
+            attack += GetEffectiveAttackBonus(weapon, i);
+            maxHp += GetEffectiveMaxHpBonus(weapon, i);
+        }
+
+        playerAttack = attack;
+        playerMaxHp = maxHp;
+        playerHp = Math.Min(playerHp, playerMaxHp);
+    }
+
+    /// <summary>确认赠杖：获得简易魔法杖，新手剑移到第 2 格，魔法杖放到第 1 格。</summary>
+    private static void GrantMagicWand()
+    {
+        if (!ownedEquipment.Contains(MagicWand))
+        {
+            ownedEquipment.Add(MagicWand);
+        }
+
+        var swordSlot = Array.IndexOf(equippedSlots, NoviceSword);
+        if (swordSlot >= 0)
+        {
+            equippedSlots[swordSlot] = null;
+        }
+
+        equippedSlots[1] = NoviceSword;
+        equippedSlots[0] = MagicWand;
+        var oldMaxHp = playerMaxHp;
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerMaxHp, playerHp + Math.Max(0, playerMaxHp - oldMaxHp));
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+    }
+
+    /// <summary>
+    /// 开始发放宝箱奖励：设置奖励类型与附带金币；
+    /// 开启「跳过宝箱动画」时直接进入物品飞入动画，跳过宝箱与奖励弹窗。
+    /// </summary>
+    private static void BeginChestReward(RewardKind kind, long coins, bool allowSkip, long nowMs)
+    {
+        rewardKind = kind;
+        rewardCoins = coins;
+        if (allowSkip && skipChestAnimation)
+        {
+            phase = Phase.ItemFly;
+            itemFlyStartedMs = nowMs;
+            return;
+        }
+
+        phase = Phase.ChestDrop;
+        chestDropStartedMs = nowMs;
+    }
+
+    private static void StartChestOpening()
+    {
+        phase = Phase.ChestOpening;
+        chestOpeningStartedMs = Environment.TickCount64;
+    }
+
+    private static void StartItemFly()
+    {
+        phase = Phase.ItemFly;
+        itemFlyStartedMs = Environment.TickCount64;
+    }
+
+    private static void BeginWalking()
+    {
+        phase = Phase.Walking;
+        walkStartedMs = Environment.TickCount64;
+    }
+
+    private static void OnPointerPressed(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Canvas target)
+        {
+            return;
+        }
+
+        if (!TryGetDesignPoint(target, e, out var x, out var y))
+        {
+            return;
+        }
+
+        // 开局引导：点击任意处关闭引导并开始战斗。
+        if (phase == Phase.IntroGuide)
+        {
+            phase = Phase.Idle;
+            nextAttackMs = Environment.TickCount64 + AutoAttackDelayMs;
+            return;
+        }
+
+        // 1-1 赠杖引导：点击任意处确认领取魔法杖并开始战斗。
+        if (phase == Phase.WeaponGiftGuide)
+        {
+            GrantMagicWand();
+            phase = Phase.MonsterDrop;
+            dropStartedMs = Environment.TickCount64;
+            return;
+        }
+
+        // 武器详情 / 更换装备弹窗优先拦截点击。
+        if (weaponInfoSlot >= 0)
+        {
+            HandleWeaponInfoPressed(x, y);
+            return;
+        }
+
+        if (weaponPickerSlot >= 0)
+        {
+            HandleWeaponPickerPressed(x, y);
+            return;
+        }
+
+        // 个人信息面板打开时：点击空白处关闭，在背包区域拖动可下滑查看后续格子。
+        if (profileOpen)
+        {
+            HandleProfilePressed(target, e, x, y);
+            return;
+        }
+
+        if (amplifyOpen)
+        {
+            HandleAmplifyPressed(x, y);
+            return;
+        }
+
+        if (enhanceOpen)
+        {
+            HandleEnhancePressed(x, y, target, e);
+            return;
+        }
+
+        if (settingsOpen)
+        {
+            HandleSettingsPressed(x, y);
+            return;
+        }
+
+        // 锁与选关箭头：死亡/通关/奖励弹窗期间不响应，避免点击弹窗被立绘或按钮拦截。
+        if (phase != Phase.Dead && phase != Phase.TutorialClear && phase != Phase.ItemReveal)
+        {
+            if (IsInsideCircle(x, y, LevelLockCenterX, LevelLockCenterY, LevelButtonHitRadius))
+            {
+                levelLocked = !levelLocked;
+                return;
+            }
+
+            if (IsInsideCircle(x, y, LevelArrowLeftCenterX, LevelArrowCenterY, LevelButtonHitRadius))
+            {
+                TrySwitchLevel(-1);
+                return;
+            }
+
+            if (IsInsideCircle(x, y, LevelArrowRightCenterX, LevelArrowCenterY, LevelButtonHitRadius))
+            {
+                TrySwitchLevel(1);
+                return;
+            }
+
+            // 第 1 章起主界面右侧功能栏的设置图标。
+            if (chapter >= 1 && !IsGuideFilterActive() &&
+                IsInsideCircle(x, y, SettingsIconCenterX, SettingsIconCenterY, SideIconHitRadius))
+            {
+                OpenSettings();
+                return;
+            }
+
+            // 点击怪物图标指定单体攻击目标；再点已标记的怪物则取消标记。
+            if (!IsGuideFilterActive())
+            {
+                var monsterIndex = HitTestMonster(x, y);
+                if (monsterIndex >= 0)
+                {
+                    if (markedMonsterIndex == monsterIndex && markedTarget == monsters[monsterIndex])
+                    {
+                        markedTarget = null;
+                        markedMonsterIndex = -1;
+                    }
+                    else
+                    {
+                        markedTarget = monsters[monsterIndex];
+                        markedMonsterIndex = monsterIndex;
+                    }
+                    return;
+                }
+            }
+
+            // 黑色引导滤镜显示时禁止打开个人信息，避免遮挡引导。
+            // 第 0 章（教程）也禁止打开个人信息，进入 1-1 后才开放。
+            if (!IsGuideFilterActive() && chapter >= 1 && IsInsidePlayerPortrait(x, y))
+            {
+                OpenProfile();
+                return;
+            }
+
+            if (IsInsideBottomButton(x, y, 0))
+            {
+                OpenEnhance();
+                return;
+            }
+
+            // 主界面装备栏：技能释放时也可以点击查看武器信息（仅不绘制飞行中的武器图）。
+            var weaponSlot = IsGuideFilterActive() ? -1 : HitTestMainWeaponSlot(x, y);
+            if (weaponSlot >= 0)
+            {
+                BeginWeaponInteraction(target, e, x, y, weaponSlot, false);
+                return;
+            }
+        }
+
+        switch (phase)
+        {
+            case Phase.ChestReady when e.HasPosition:
+                StartChestOpening();
+                break;
+            case Phase.ItemReveal when e.HasPosition:
+                StartItemFly();
+                break;
+            case Phase.Dead when e.HasPosition:
+                HandleDeadPressed(x, y);
+                break;
+            case Phase.TutorialClear when e.HasPosition:
+                EnterChapterOne();
+                break;
+        }
+    }
+
+    /// <summary>背包拖动滚动：按下时记录起点，移动时按设计坐标纵向位移滚动。</summary>
+    private static void OnPointerMoved(object? sender, PointerCapturedMoveEventArgs e)
+    {
+        if (sender is not Canvas target || !TryGetDesignPoint(target, e, out var x, out var y))
+        {
+            return;
+        }
+
+        if (dragSlotIndex >= 0)
+        {
+            dragX = x;
+            dragY = y;
+            if (!dragActive)
+            {
+                var dx = x - dragStartX;
+                var dy = y - dragStartY;
+                dragActive = dx * dx + dy * dy >= WeaponDragThreshold * WeaponDragThreshold;
+            }
+            return;
+        }
+
+        // 强化面板背包拖动（向上拖 = 看后面的武器）。
+        if (enhanceOpen && enhanceDragging)
+        {
+            enhanceBackpackScrollOffset = ClampEnhanceScroll(
+                enhanceBackpackScrollOffset + (y - enhanceDragLastY));
+            enhanceDragLastY = y;
+            return;
+        }
+
+        if (!profileOpen || !profileDragging)
+        {
+            return;
+        }
+
+        profileScroll = Math.Clamp(profileScroll - (y - profileDragLastY), 0f, MaxProfileScroll);
+        profileDragLastY = y;
+    }
+
+    private static void OnPointerReleased(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Canvas target)
+        {
+            return;
+        }
+
+        if (dragSlotIndex >= 0)
+        {
+            if (TryGetDesignPoint(target, e, out var x, out var y))
+            {
+                HandleWeaponDrop(x, y);
+            }
+
+            dragSlotIndex = -1;
+            dragActive = false;
+            target.ReleasePointer(e.PointerButtons);
+            return;
+        }
+
+        // 强化面板背包拖动释放：位移很小当作"点击"切换武器。
+        if (enhanceDragging)
+        {
+            target.ReleasePointer(e.PointerButtons);
+            float dy = Math.Abs(enhanceDragLastY - enhanceDragStartY);
+            const float Tol = 8f;
+            if (dy <= Tol)
+            {
+                for (var i = 0; i < ownedEquipment.Count; i++)
+                {
+                    GetEnhanceGridSlot(i, out var sx, out var sy);
+                    if (enhanceDragStartX >= sx && enhanceDragStartX <= sx + EnhanceSlotSize &&
+                        enhanceDragStartY >= sy && enhanceDragStartY <= sy + EnhanceSlotSize)
+                    {
+                        enhanceSelectedWeapon = ownedEquipment[i];
+                        break;
+                    }
+                }
+            }
+            enhanceDragging = false;
+            return;
+        }
+
+        if (!profileDragging)
+        {
+            return;
+        }
+
+        profileDragging = false;
+        target.ReleasePointer(e.PointerButtons);
+    }
+
+    private static void HandleProfilePressed(Canvas target, PointerEventArgs e, float x, float y)
+    {
+        // 形象选择弹窗优先拦截：选完或点空白关闭，不影响下层面板。
+        if (avatarPickerOpen)
+        {
+            HandleAvatarPickerPressed(x, y);
+            return;
+        }
+
+        // 关闭按钮或面板外的空白处关闭面板。
+        if (IsInsideCircle(x, y, ProfileCloseCenterX, ProfileCloseCenterY, ProfileCloseHitRadius) ||
+            x < ProfilePanelX || x > ProfilePanelX + ProfilePanelWidth ||
+            y < ProfilePanelY || y > ProfilePanelY + ProfilePanelHeight)
+        {
+            CloseProfile();
+            return;
+        }
+
+        // 点击角色立绘：弹出形象选择窗，而不是直接切换。
+        if (x >= ProfilePortraitX && x <= ProfilePortraitX + ProfilePortraitWidth &&
+            y >= ProfilePortraitY && y <= ProfilePortraitY + ProfilePortraitHeight)
+        {
+            avatarPickerOpen = true;
+            return;
+        }
+
+        // 个人信息里的武器栏：同样支持拖动交换、点击查看与空槽选择。
+        var weaponSlot = HitTestProfileWeaponSlot(x, y);
+        if (weaponSlot >= 0)
+        {
+            BeginWeaponInteraction(target, e, x, y, weaponSlot, true);
+            return;
+        }
+
+        // 功能按钮栏：点击「增幅」打开增幅面板，不要触发背包拖动。
+        if (HitTestAmplifyFunctionButton(x, y))
+        {
+            OpenAmplify();
+            return;
+        }
+
+        // 在背包区域内按住，开始拖动滚动。
+        if (x >= ProfileBackpackX && x <= ProfileBackpackX + ProfileBackpackWidth &&
+            y >= ProfileBackpackY && y <= ProfileBackpackY + ProfileBackpackHeight)
+        {
+            profileDragging = true;
+            profileDragLastY = y;
+            target.CapturePointer(e.PointerButtons);
+        }
+    }
+
+    /// <summary>按下装备槽：有武器时准备拖动，空槽时直接打开选择装备弹窗。</summary>
+    private static void BeginWeaponInteraction(Canvas target, PointerEventArgs e, float x, float y, int slotIndex, bool fromProfile)
+    {
+        if (equippedSlots[slotIndex] is null)
+        {
+            OpenWeaponPicker(slotIndex);
+            return;
+        }
+
+        dragSlotIndex = slotIndex;
+        dragFromProfile = fromProfile;
+        dragActive = false;
+        dragStartX = x;
+        dragStartY = y;
+        dragX = x;
+        dragY = y;
+        target.CapturePointer(e.PointerButtons);
+    }
+
+    /// <summary>松手：拖到其他槽位则交换，原地松手视为点击并打开武器详情。</summary>
+    private static void HandleWeaponDrop(float x, float y)
+    {
+        var targetSlot = dragFromProfile ? HitTestProfileWeaponSlot(x, y) : HitTestMainWeaponSlot(x, y);
+        if (dragActive && targetSlot >= 0 && targetSlot != dragSlotIndex)
+        {
+            SwapEquipmentSlots(dragSlotIndex, targetSlot);
+            return;
+        }
+
+        if (!dragActive && equippedSlots[dragSlotIndex] != null)
+        {
+            weaponInfoSlot = dragSlotIndex;
+        }
+    }
+
+    private static int HitTestMainWeaponSlot(float x, float y)
+    {
+        for (var i = 0; i < EquipmentSlots.Length; i++)
+        {
+            if (IsInsideCircle(x, y, EquipmentSlots[i].X, EquipmentSlots[i].Y, EquipmentRadius + 12f))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static int HitTestProfileWeaponSlot(float x, float y)
+    {
+        for (var i = 0; i < ProfileWeaponCentersX.Length; i++)
+        {
+            if (IsInsideCircle(x, y, ProfileWeaponCentersX[i], ProfileWeaponCenterY, ProfileWeaponRadius + 12f))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>可更换的武器：已拥有且没有装备在任意槽位。</summary>
+    private static List<Equipment> GetAvailableWeapons()
+    {
+        return ownedEquipment.Where(weapon => !equippedSlots.Contains(weapon)).ToList();
+    }
+
+    private static void OpenWeaponPicker(int slotIndex)
+    {
+        weaponInfoSlot = -1;
+        weaponPickerSlot = slotIndex;
+    }
+
+    /// <summary>武器详情弹窗：点击「更换」打开装备列表，点击「卸下」把武器放回背包。</summary>
+    private static void HandleWeaponInfoPressed(float x, float y)
+    {
+        if (IsInsideCircle(x, y, WeaponInfoCloseCenterX, WeaponInfoCloseCenterY, ProfileCloseHitRadius) ||
+            x < WeaponInfoX || x > WeaponInfoX + WeaponInfoWidth ||
+            y < WeaponInfoY || y > WeaponInfoY + WeaponInfoHeight)
+        {
+            weaponInfoSlot = -1;
+            return;
+        }
+
+        if (x >= WeaponInfoX + 60f && x <= WeaponInfoX + 60f + WeaponInfoButtonWidth &&
+            y >= WeaponInfoButtonY && y <= WeaponInfoButtonY + WeaponInfoButtonHeight)
+        {
+            OpenWeaponPicker(weaponInfoSlot);
+            return;
+        }
+
+        if (x >= WeaponInfoX + WeaponInfoWidth - 60f - WeaponInfoButtonWidth &&
+            x <= WeaponInfoX + WeaponInfoWidth - 60f &&
+            y >= WeaponInfoButtonY && y <= WeaponInfoButtonY + WeaponInfoButtonHeight)
+        {
+            UnequipWeapon(weaponInfoSlot);
+            weaponInfoSlot = -1;
+        }
+    }
+
+    /// <summary>更换装备弹窗：点击某一行武器即装备到目标槽位。</summary>
+    private static void HandleWeaponPickerPressed(float x, float y)
+    {
+        if (IsInsideCircle(x, y, WeaponPickerX + WeaponPickerWidth - 46f, WeaponPickerY + 46f, ProfileCloseHitRadius) ||
+            x < WeaponPickerX || x > WeaponPickerX + WeaponPickerWidth ||
+            y < WeaponPickerY || y > WeaponPickerY + WeaponPickerHeight)
+        {
+            weaponPickerSlot = -1;
+            return;
+        }
+
+        var available = GetAvailableWeapons();
+        var count = Math.Min(available.Count, WeaponPickerMaxRows);
+        var rowsTop = WeaponPickerY + 150f;
+        for (var i = 0; i < count; i++)
+        {
+            var rowY = rowsTop + i * WeaponPickerRowHeight;
+            if (y < rowY || y > rowY + WeaponPickerRowHeight - 16f)
+            {
+                continue;
+            }
+
+            EquipWeapon(available[i], weaponPickerSlot);
+            weaponPickerSlot = -1;
+            return;
+        }
+    }
+
+    private static void OpenProfile()
+    {
+        enhanceOpen = false;
+        settingsOpen = false;
+        profileOpen = true;
+        profileScroll = 0f;
+        profileDragging = false;
+    }
+
+    private static void OpenEnhance()
+    {
+        profileOpen = false;
+        profileDragging = false;
+        settingsOpen = false;
+        enhanceOpen = true;
+        enhanceDragging = false;
+        enhanceMultiplierExpanded = false;
+        if (!CanShowBatchButtons) enhanceSelectedMultiplier = 1;
+        enhanceBackpackScrollOffset = ClampEnhanceScroll(enhanceBackpackScrollOffset);
+    }
+
+    /// <summary>打开设置面板：包含「跳过宝箱动画」开关。</summary>
+    private static void OpenSettings()
+    {
+        profileOpen = false;
+        profileDragging = false;
+        enhanceOpen = false;
+        settingsOpen = true;
+    }
+
+    /// <summary>设置面板：点击空白处或关闭按钮关闭，点击开关行切换勾选。</summary>
+    private static void HandleSettingsPressed(float x, float y)
+    {
+        if (IsInsideCircle(x, y, SettingsCloseCenterX, SettingsCloseCenterY, ProfileCloseHitRadius) ||
+            x < SettingsPanelX || x > SettingsPanelX + SettingsPanelWidth ||
+            y < SettingsPanelY || y > SettingsPanelY + SettingsPanelHeight)
+        {
+            settingsOpen = false;
+            return;
+        }
+
+        // 整行都可以切换，避免只能点中小方框。
+        if (x >= SettingsCheckboxX - 24f && x <= SettingsPanelX + SettingsPanelWidth - 60f &&
+            y >= SettingsCheckboxY - 26f && y <= SettingsCheckboxY + SettingsCheckboxSize + 26f)
+        {
+            skipChestAnimation = !skipChestAnimation;
+        }
+    }
+
+    /// <summary>强化面板：点击空白处关闭，点背包区域进入拖动/点击二选一。</summary>
+    private static void HandleEnhancePressed(float x, float y, Canvas target, PointerEventArgs e)
+    {
+        // 背包区域：CapturePointer 进入拖动起点，小位移算"点击"。
+        if (x >= EnhanceBackpackX && x <= EnhanceBackpackX + EnhanceBackpackWidth &&
+            y >= EnhanceBackpackY && y <= EnhanceBackpackY + EnhanceBackpackHeight)
+        {
+            enhanceDragging = true;
+            enhanceDragStartX = x;
+            enhanceDragStartY = y;
+            enhanceDragLastY = y;
+            target.CapturePointer(e.PointerButtons);
+            return;
+        }
+
+        if (IsInsideCircle(x, y, ProfileCloseCenterX, ProfileCloseCenterY, ProfileCloseHitRadius) ||
+            x < EnhancePanelX || x > EnhancePanelX + EnhancePanelWidth ||
+            y < EnhancePanelY || y > EnhancePanelY + EnhancePanelHeight)
+        {
+            enhanceOpen = false;
+            return;
+        }
+
+        // 非背包区域的武器点击（固定位置，不走滚动）。
+        for (var i = 0; i < ownedEquipment.Count; i++)
+        {
+            GetEnhanceGridSlot(i, out var slotX, out var slotY);
+            if (x >= slotX && x <= slotX + EnhanceSlotSize &&
+                y >= slotY && y <= slotY + EnhanceSlotSize)
+            {
+                enhanceSelectedWeapon = ownedEquipment[i];
+                return;
+            }
+        }
+
+        // 主按钮：点左半执行强化；点右半展开/收起菜单（仅允许展开时）。
+        var hitMainBtn = x >= EnhanceConfirmX && x <= EnhanceConfirmX + EnhanceConfirmWidth &&
+                         y >= EnhanceConfirmY && y <= EnhanceConfirmY + EnhanceConfirmHeight;
+        if (hitMainBtn)
+        {
+            if (CanShowBatchButtons && x >= EnhanceConfirmMidX)
+            {
+                enhanceMultiplierExpanded = !enhanceMultiplierExpanded;
+            }
+            else
+            {
+                var effectiveMult = CanShowBatchButtons ? enhanceSelectedMultiplier : 1;
+                TryEnhance(effectiveMult);
+                enhanceMultiplierExpanded = false;
+            }
+            return;
+        }
+
+        // 菜单 3 个按钮（展开时才响应，向上堆叠贴主按钮右半）。
+        if (enhanceMultiplierExpanded && CanShowBatchButtons)
+        {
+            var menuCounts = new[] { 0, 100, 10, 1 }; // MAX, x100, x10, x1
+            for (var i = 0; i < menuCounts.Length; i++)
+            {
+                var top = EnhanceMenuTopY + i * (EnhanceMenuBtnH + EnhanceMenuBtnGap);
+                if (x >= EnhanceMenuX && x <= EnhanceMenuX + EnhanceMenuWidth &&
+                    y >= top && y <= top + EnhanceMenuBtnH)
+                {
+                    enhanceSelectedMultiplier = menuCounts[i];
+                    enhanceMultiplierExpanded = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 纯函数：从 EnhanceLevel 反推"下一次强化"需要多少金币。
+    /// 费用公式：起始 EnhanceBaseCost，每次 cost = max(cost+1, floor(cost*1.1))。
+    /// 完全不依赖 EnhanceCost 字段，避免损坏的缓存值。
+    /// </summary>
+    private static long GetCostForLevel(int level)
+    {
+        if (level <= 0) return EnhanceBaseCost;
+        if (level > 100000) return long.MaxValue;
+        long cost = EnhanceBaseCost;
+        const long Cap = long.MaxValue / 12;
+        for (int i = 0; i < level; i++)
+        {
+            if (cost >= Cap) { cost = long.MaxValue; break; }
+            cost = Math.Max(cost + 1, (long)Math.Floor(cost * 1.1));
+            if (cost < 0) { cost = long.MaxValue; break; }
+        }
+        return cost;
+    }
+
+    /// <summary>
+    /// 计算从当前武器等级起，最多能强化多少级（上限 maxCount + 金币限制），
+    /// 返回实际升级数和总花费。100% 基于 EnhanceLevel 纯函数，与 EnhanceCost 字段解耦。
+    /// maxCount <= 0 表示 MAX：一直升到金币不够。
+    /// </summary>
+    private static (int count, long cost) CalcEnhanceBatch(Equipment weapon, int maxCount)
+    {
+        if (maxCount <= 0) maxCount = int.MaxValue;
+        int level = weapon.EnhanceLevel;
+        if (level < 0 || level > 100000) return (0, 0);
+
+        long totalCost = 0;
+        int actual = 0;
+        while (actual < maxCount)
+        {
+            long nextCost = GetCostForLevel(level + actual);
+            if (nextCost <= 0 || nextCost >= long.MaxValue) break;
+            if (totalCost > long.MaxValue - nextCost) break;
+            if (totalCost + nextCost > coinCount) break;
+            totalCost += nextCost;
+            actual++;
+        }
+        return (actual, totalCost);
+    }
+
+    /// <summary>
+    /// 批量强化：一次升 count 级，金币不够时自动停在能升的最大数量。
+    /// count=0 表示 MAX：一直升到金币不够。
+    /// </summary>
+    private static bool TryEnhance(int count = 1)
+    {
+        var target = EnhanceSelectedWeapon;
+        if (target is null)
+        {
+            return false;
+        }
+
+        int requestedMax = count <= 0 ? int.MaxValue : count;
+        var (actual, totalCost) = CalcEnhanceBatch(target, requestedMax);
+        if (actual == 0 || totalCost <= 0 || totalCost > coinCount)
+        {
+            return false;
+        }
+
+        coinCount -= totalCost;
+        target.EnhanceLevel += actual;
+        // EnhanceCost 字段不再作为核心数据源，不更新。下一次计算完全由 EnhanceLevel 反推。
+        target.EnhanceCost = GetCostForLevel(target.EnhanceLevel); // 仅同步为展示用
+        var wasEquipped = equippedSlots.Contains(target);
+        RecalculatePlayerStats();
+        if (wasEquipped)
+        {
+            playerHp = Math.Min(playerMaxHp, playerHp + target.MaxHpBonus * actual);
+        }
+        enhanceSelectedWeapon = target;
+
+        // 引导目标达成：关闭强化面板并恢复游戏，继续前往下一关。
+        if (phase == Phase.EnhanceGuide && NoviceSword.EnhanceLevel >= EnhanceGuideLevel)
+        {
+            enhanceGuideDone = true;
+            enhanceOpen = false;
+            BeginWalking();
+        }
+        return true;
+    }
+
+    private static bool IsInsideBottomButton(float x, float y, int index)
+    {
+        return x >= ButtonX[index] && x <= ButtonX[index] + ButtonWidth &&
+               y >= ButtonIconY - 24f && y <= ButtonLabelY + 42f;
+    }
+
+    private static void CloseProfile()
+    {
+        profileOpen = false;
+        profileDragging = false;
+        avatarPickerOpen = false;
+        amplifyOpen = false;
+        weaponInfoSlot = -1;
+        weaponPickerSlot = -1;
+    }
+
+    /// <summary>当前是否显示黑色引导滤镜（宝箱引导或强化引导）。</summary>
+    private static bool IsGuideFilterActive()
+    {
+        return phase == Phase.EnhanceGuide ||
+               (phase == Phase.ChestReady && chapter == 0 && levelIndex == 0 && rewardKind == RewardKind.NoviceSword);
+    }
+
+    /// <summary>点击主角立绘区域打开个人信息面板。</summary>
+    private static bool IsInsidePlayerPortrait(float x, float y)
+    {
+        return x >= PlayerImageX && x <= PlayerImageX + PlayerImageWidth &&
+               y >= PlayerImageY && y <= PlayerImageY + PlayerImageHeight;
+    }
+
+    /// <summary>把画布点击坐标换算成设计坐标。</summary>
+    private static bool TryGetDesignPoint(Canvas target, PointerEventArgs e, out float x, out float y)
+    {
+        x = 0f;
+        y = 0f;
+        var size = target.ActualSize;
+        if (!e.HasPosition || size.Width <= 0 || size.Height <= 0)
+        {
+            return false;
+        }
+
+        var scale = Math.Min(size.Width / DesignWidth, size.Height / DesignHeight);
+        x = (e.X - (size.Width - DesignWidth * scale) / 2f) / scale;
+        y = (e.Y - (size.Height - DesignHeight * scale) / 2f) / scale;
+        return true;
+    }
+
+    private static bool IsInsideCircle(float x, float y, float centerX, float centerY, float radius)
+    {
+        var dx = x - centerX;
+        var dy = y - centerY;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    /// <summary>选关：当前怪物退场后切换到上一关/下一关。</summary>
+    private static void TrySwitchLevel(int delta)
+    {
+        // 已开始转场或已排队的关卡作为起点，保证连续快速点击可以继续切换。
+        var baseIndex = phase == Phase.MonsterExit || phase == Phase.Walking || levelSwitchQueued
+            ? pendingLevelIndex
+            : levelIndex;
+        var next = baseIndex + delta;
+        // 章节内选关：第 0 章只有 0-1~0-3，第 1 章关卡数不限；不跨越章节。
+        if (next < 0 || (chapter == 0 && next > TutorialLevelCount - 1))
+        {
+            return;
+        }
+        // 未到达过的关卡不允许通过箭头进入。
+        if (next == baseIndex || next > maxUnlockedLevel)
+        {
+            return;
+        }
+
+        // 宝箱与奖励阶段也可点箭头：先结算奖励，完成后再切换到目标关卡。
+        if (phase == Phase.ChestDrop ||
+            phase == Phase.ChestReady ||
+            phase == Phase.ChestOpening ||
+            phase == Phase.ItemReveal ||
+            phase == Phase.ItemFly)
+        {
+            pendingLevelIndex = next;
+            levelSwitchQueued = true;
+            return;
+        }
+
+        // 其余战斗/移动阶段都可以选关（死亡与通关弹窗由外层拦截）。
+        if (phase != Phase.Idle &&
+            phase != Phase.Attacking &&
+            phase != Phase.LevelClear &&
+            phase != Phase.Walking &&
+            phase != Phase.MonsterDrop &&
+            phase != Phase.MonsterExit)
+        {
+            return;
+        }
+
+        pendingLevelIndex = next;
+        levelSwitchQueued = false;
+        attackTarget = null;
+        attackImpactApplied = false;
+        // 已经在退场时只更新目标关卡，避免连续点击不断重置退场动画。
+        if (phase != Phase.MonsterExit)
+        {
+            phase = Phase.MonsterExit;
+            monsterExitStartedMs = Environment.TickCount64;
+        }
+    }
+
+    // 顶部整体栏在帧末用干净状态单独绘制，避免主场景的任何绘制状态影响它的位置。
+    private static bool drawTopBarLate;
+
+    private static void Draw(object? sender, EventArgs e)
+    {
+        if (sender is not Canvas target)
+        {
+            return;
+        }
+
+        var size = target.ActualSize;
+        if (size.Width <= 0 || size.Height <= 0)
+        {
+            return;
+        }
+
+        // 兜住任何原因导致的 coinCount 负数（历史溢出 bug 等）。
+        if (coinCount < 0) coinCount = 0;
+        // 兜住极端值（如修改器写入）导致的 MaxValue 溢出，防 FormatCoin 格式化爆。
+        const long CoinCap = long.MaxValue - 1000000;
+        if (coinCount > CoinCap) coinCount = CoinCap;
+
+        var nowMs = Environment.TickCount64;
+        // 个人信息面板打开时游戏照常运行，不暂停战斗。
+        UpdatePhase(nowMs);
+
+        target.ResetState();
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(0, 0, size.Width, size.Height);
+
+        // 设计坐标等比适配，窗口变化时保持 main.png 的相对位置。
+        var scale = Math.Min(size.Width / DesignWidth, size.Height / DesignHeight);
+        var offsetX = (size.Width - DesignWidth * scale) / 2f;
+        var offsetY = (size.Height - DesignHeight * scale) / 2f;
+        target.SaveState();
+        target.Translate(offsetX, offsetY);
+        target.Scale(scale, scale);
+        drawTopBarLate = ShouldDrawTopBarLate();
+        DrawScene(target, nowMs);
+        if (profileOpen)
+        {
+            DrawProfilePanel(target);
+            if (avatarPickerOpen)
+            {
+                DrawAvatarPicker(target);
+            }
+        }
+        else if (enhanceOpen)
+        {
+            DrawEnhancePanel(target);
+            if (phase == Phase.EnhanceGuide)
+            {
+                DrawEnhanceConfirmGuide(target);
+            }
+        }
+        else if (amplifyOpen)
+        {
+            DrawAmplifyPanel(target);
+        }
+        else if (settingsOpen)
+        {
+            DrawSettingsPanel(target);
+        }
+
+        // 武器详情 / 更换装备弹窗盖在面板之上。
+        if (weaponInfoSlot >= 0)
+        {
+            DrawWeaponInfoPopup(target);
+        }
+        else if (weaponPickerSlot >= 0)
+        {
+            DrawWeaponPickerPopup(target);
+        }
+
+        // 拖动中的武器跟随指针。
+        if (dragActive && dragSlotIndex >= 0 && equippedSlots[dragSlotIndex] is { } draggedWeapon)
+        {
+            target.Alpha = 0.85f;
+            DrawWeaponIcon(target, draggedWeapon, dragX, dragY, draggedWeapon.SlotWidth, draggedWeapon.SlotHeight);
+            target.Alpha = 1f;
+        }
+
+        target.RestoreState();
+
+        // 顶部整体栏：重新建立一次画布变换后单独绘制，
+        // 与宝箱、战斗等场景状态完全解耦，位置只由常量决定。
+        if (drawTopBarLate)
+        {
+            target.SaveState();
+            target.Translate(offsetX, offsetY);
+            target.Scale(scale, scale);
+            DrawLevelBar(target);
+            target.RestoreState();
+        }
+
+        // 奖励弹窗在画布实际坐标下绘制，保证任意分辨率下都严格居中。
+        if (phase == Phase.ItemReveal)
+        {
+            DrawItemReveal(target, size, nowMs);
+        }
+    }
+
+    private static void DrawScene(Canvas target, long nowMs)
+    {
+        DrawDecorations(target, nowMs);
+        // 第 1 章起主界面左右两条功能栏。
+        DrawSideBars(target);
+        // 常规玩法阶段顶部栏在帧末单独绘制，这里不再重复绘制。
+        if (!drawTopBarLate)
+        {
+            DrawLevelBar(target);
+        }
+        DrawMonsters(target, nowMs);
+        DrawChest(target, nowMs);
+        DrawEquipmentSlots(target);
+        DrawPlayer(target, nowMs);
+        DrawWeaponAttack(target, nowMs);
+        DrawBottomButtons(target);
+        DrawCoinGain(target, nowMs);
+        DrawAmplifyGain(target, nowMs);
+        DrawDamageNumbers(target, nowMs);
+
+        if (phase == Phase.IntroGuide)
+        {
+            DrawIntroGuide(target);
+        }
+        else if (phase == Phase.WeaponGiftGuide)
+        {
+            DrawWeaponGiftGuide(target);
+        }
+        else if (phase == Phase.ChestReady)
+        {
+            // 第一关拿到新手剑前，暗化全屏并挖空宝箱区域，引导玩家开箱。
+            var chestGuide = chapter == 0 && levelIndex == 0 && rewardKind == RewardKind.NoviceSword;
+            if (chestGuide)
+            {
+                DrawChestGuide(target, nowMs);
+            }
+
+            DrawText(
+                target,
+                "点击打开宝箱",
+                ChestCenterX,
+                ChestCenterY + ChestHeight / 2f + 62f,
+                44f,
+                Ink);
+        }
+        else if (phase == Phase.ItemFly)
+        {
+            DrawItemFly(target, nowMs);
+        }
+        else if (phase == Phase.EnhanceGuide && !enhanceOpen)
+        {
+            DrawEnhanceGuide(target, nowMs);
+        }
+        else if (phase == Phase.Dead)
+        {
+            DrawDeadPopup(target);
+        }
+        else if (phase == Phase.TutorialClear)
+        {
+            DrawTutorialClearPopup(target);
+        }
+    }
+
+    /// <summary>
+    /// 顶部栏是否在帧末单独绘制：常规玩法阶段全部单独绘制；
+    /// 有全屏弹窗、面板或引导滤镜时保持原位绘制，沿用原来的压暗效果。
+    /// </summary>
+    private static bool ShouldDrawTopBarLate()
+    {
+        if (profileOpen || enhanceOpen || settingsOpen || amplifyOpen)
+        {
+            return false;
+        }
+
+        switch (phase)
+        {
+            case Phase.Idle:
+            case Phase.Attacking:
+            case Phase.LevelClear:
+            case Phase.ChestDrop:
+            case Phase.ChestOpening:
+            case Phase.ItemFly:
+            case Phase.Walking:
+            case Phase.MonsterDrop:
+            case Phase.MonsterExit:
+                return true;
+            case Phase.ChestReady:
+                // 第一关开箱引导会整屏压暗并挖洞露出宝箱，顶部栏保持被压暗。
+                return !(chapter == 0 && levelIndex == 0 && rewardKind == RewardKind.NoviceSword);
+            default:
+                return false;
+        }
+    }
+
+    private static void DrawLevelBar(Canvas target)
+    {
+        // 整栏在一个独立的绘制状态里完成：外面的透明度、裁剪、变换都不会带进来，
+        // 整栏内部也不依赖任何 phase 状态，所以宝箱掉落不会让它移动。
+        target.SaveState();
+        target.Alpha = 1f;
+
+        // 锁按钮：未上锁显示 unlock（半透明），上锁显示 lock（实心）；始终占用固定槽宽，切换时不挤动箭头。
+        var lockWidth = levelLocked ? LevelLockWidth : LevelUnlockWidth;
+        var lockHeight = levelLocked ? LevelLockHeight : LevelUnlockHeight;
+        var lockLeft = LevelLockCenterX - lockWidth / 2f;
+        var lockTop = LevelLockCenterY - lockHeight / 2f;
+        target.DrawImage(
+            levelLocked ? LockIcon : UnlockIcon,
+            lockLeft,
+            lockTop,
+            lockWidth,
+            lockHeight);
+        if (!levelLocked)
+        {
+            target.FillPaint = new SolidPaint(Color.FromArgb(160, 248, 248, 248));
+            target.FillRoundedRectangle(
+                lockLeft - 6f,
+                lockTop - 6f,
+                lockWidth + 12f,
+                lockHeight + 12f,
+                14f);
+        }
+
+        // 关卡信息两侧的选关箭头：未解锁的方向画成半透明；显示目标关卡的可用状态。
+        // 第 1 章从 1-1 开始，左箭头在第 1 章第一关不可用，也就回不到第 0 章。
+        var displayIndex = DisplayLevelIndex;
+        DrawLevelArrow(
+            target,
+            ArrowLeftIcon,
+            LevelArrowLeftCenterX,
+            displayIndex > 0);
+        DrawLevelArrow(
+            target,
+            ArrowRightIcon,
+            LevelArrowRightCenterX,
+            (chapter == 0 && displayIndex + 1 < TutorialLevelCount || chapter > 0) &&
+            displayIndex + 1 <= maxUnlockedLevel);
+
+        // 关卡信息「章节-关卡 章节名」，用实测墨迹框做垂直定位，水平按中心对齐。
+        DrawInkCenteredText(
+            target,
+            LevelLabel,
+            LevelBarCenterX,
+            LevelArrowCenterY,
+            60f,
+            Ink);
+
+        target.RestoreState();
+    }
+
+    /// <summary>选关箭头；不可用时叠加半透明蒙层。</summary>
+    private static void DrawLevelArrow(
+        Canvas target,
+        GameCore.ResourceType.Image image,
+        float centerX,
+        bool enabled)
+    {
+        target.DrawImage(
+            image,
+            centerX - LevelArrowSize / 2f,
+            LevelArrowCenterY - LevelArrowSize / 2f,
+            LevelArrowSize,
+            LevelArrowSize);
+        if (enabled)
+        {
+            return;
+        }
+
+        target.FillPaint = new SolidPaint(Color.FromArgb(170, 248, 248, 248));
+        target.FillCircle(centerX, LevelArrowCenterY, 42f);
+    }
+
+    /// <summary>第 1 章起主界面左右两条功能栏：完全透明，只保留图标与文字。</summary>
+    private static void DrawSideBars(Canvas target)
+    {
+        if (chapter < 1)
+        {
+            return;
+        }
+
+        target.DrawImage(
+            SettingsImage,
+            SettingsIconCenterX - SideIconSize / 2f,
+            SettingsIconCenterY - SideIconSize / 2f,
+            SideIconSize,
+            SideIconSize);
+        // 用墨迹中心定位，避免文字在不同绘制顺序下上下漂移。
+        DrawInkCenteredText(target, "设置", SettingsIconCenterX, SettingsIconCenterY + 48f, 26f, Ink);
+    }
+
+    /// <summary>设置面板：勾选款「跳过宝箱动画」开关，黑白配色。</summary>
+    private static void DrawSettingsPanel(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(120, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(SettingsPanelX, SettingsPanelY, SettingsPanelWidth, SettingsPanelHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(SettingsPanelX, SettingsPanelY, SettingsPanelWidth, SettingsPanelHeight, 30f);
+
+        DrawText(target, "设置", SettingsPanelX + SettingsPanelWidth / 2f, SettingsPanelY + 60f, 44f, Ink);
+        DrawText(target, "×", SettingsCloseCenterX, SettingsCloseCenterY, 50f, Muted);
+
+        // 勾选框：方框 + 对勾，均为黑白。
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(
+            SettingsCheckboxX,
+            SettingsCheckboxY,
+            SettingsCheckboxSize,
+            SettingsCheckboxSize,
+            10f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(
+            SettingsCheckboxX,
+            SettingsCheckboxY,
+            SettingsCheckboxSize,
+            SettingsCheckboxSize,
+            10f);
+        if (skipChestAnimation)
+        {
+            var checkCenterX = SettingsCheckboxX + SettingsCheckboxSize / 2f;
+            var checkCenterY = SettingsCheckboxY + SettingsCheckboxSize / 2f;
+            target.StrokePaint = InkPaint;
+            target.StrokeWidth = 8f;
+            target.DrawLine(checkCenterX - 15f, checkCenterY + 1f, checkCenterX - 4f, checkCenterY + 13f);
+            target.DrawLine(checkCenterX - 4f, checkCenterY + 13f, checkCenterX + 16f, checkCenterY - 13f);
+        }
+
+        // 文字在勾选框右侧到面板内边距之间居中。
+        var labelCenterX = (SettingsCheckboxX + SettingsCheckboxSize + 24f +
+                            (SettingsPanelX + SettingsPanelWidth - 60f)) / 2f;
+        DrawText(target, "跳过宝箱动画", labelCenterX, SettingsCheckboxY + SettingsCheckboxSize / 2f, 36f, Ink);
+        DrawText(
+            target,
+            "开启后不播放宝箱动画，奖励直接入包",
+            SettingsPanelX + SettingsPanelWidth / 2f,
+            SettingsCheckboxY + 140f,
+            26f,
+            Muted);
+        DrawText(
+            target,
+            "点击空白处关闭",
+            SettingsPanelX + SettingsPanelWidth / 2f,
+            SettingsPanelY + SettingsPanelHeight - 34f,
+            24f,
+            Muted);
+    }
+
+    private static void DrawDecorations(Canvas target, long nowMs)
+    {
+        var offset = GetWalkProgress(nowMs) * DecorPeriod;
+        foreach (var decor in Decorations)
+        {
+            for (var repeat = 0; repeat < 3; repeat++)
+            {
+                var y = decor.BaseY + repeat * DecorPeriod + offset;
+                if (y > DesignHeight)
+                {
+                    y -= DecorPeriod * 3f;
+                }
+                target.DrawImage(decor.Image, decor.X, y, decor.Width, decor.Height);
+            }
+        }
+    }
+
+    private static float GetWalkProgress(long nowMs)
+    {
+        if (phase != Phase.Walking)
+        {
+            return 0f;
+        }
+
+        return Math.Clamp((nowMs - walkStartedMs) / (float)WalkDurationMs, 0f, 1f);
+    }
+
+    private static float GetMonsterDropOffset(int index, long nowMs)
+    {
+        if (phase != Phase.MonsterDrop)
+        {
+            return 0f;
+        }
+
+        var progress = Math.Clamp(
+            (nowMs - dropStartedMs - index * MonsterDropStaggerMs) / (float)MonsterDropDurationMs,
+            0f,
+            1f);
+        var eased = 1f - (1f - progress) * (1f - progress);
+        return -MonsterDropDistance * (1f - eased);
+    }
+
+    private static float GetMonsterExitOffset(int index, long nowMs)
+    {
+        if (phase != Phase.MonsterExit)
+        {
+            return 0f;
+        }
+
+        var progress = Math.Clamp(
+            (nowMs - monsterExitStartedMs - index * MonsterExitStaggerMs) / (float)MonsterExitDurationMs,
+            0f,
+            1f);
+        return -MonsterExitDistance * progress * progress;
+    }
+
+    /// <summary>点击怪物图标的命中判定，返回存活怪物索引；未命中返回 -1。</summary>
+    private static int HitTestMonster(float x, float y)
+    {
+        var nowMs = Environment.TickCount64;
+        for (var i = 0; i < monsters.Count; i++)
+        {
+            var monster = monsters[i];
+            if (!monster.IsAlive)
+            {
+                continue;
+            }
+
+            var offset = GetMonsterDropOffset(i, nowMs) + GetMonsterExitOffset(i, nowMs);
+            var left = monster.CenterX - MonsterWidth / 2f;
+            var top = MonsterCenterY - MonsterHeight / 2f + offset;
+            if (x >= left && x <= left + MonsterWidth &&
+                y >= top && y <= top + MonsterHeight)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private static void DrawMonsters(Canvas target, long nowMs)
+    {
+        for (var i = 0; i < monsters.Count; i++)
+        {
+            var monster = monsters[i];
+            var dropOffset = GetMonsterDropOffset(i, nowMs) + GetMonsterExitOffset(i, nowMs);
+            var shakeX = GetMonsterShakeOffset(monster, nowMs);
+            if (monster.IsAlive)
+            {
+                var x = monster.CenterX - MonsterWidth / 2f + shakeX;
+                var y = MonsterCenterY - MonsterHeight / 2f + dropOffset;
+                target.DrawImage(
+                    monster.IsElite ? EliteSlimeImage : SlimeImage,
+                    x,
+                    y,
+                    MonsterWidth,
+                    MonsterHeight);
+
+                var barX = monster.CenterX - MonsterHpBarWidth / 2f + shakeX;
+                var barY = MonsterCenterY + MonsterHeight / 2f + 18f + dropOffset;
+                target.FillPaint = PaperPaint;
+                target.FillRectangle(barX, barY, MonsterHpBarWidth, 14f);
+                if (monster.Hp > 0)
+                {
+                    target.FillPaint = InkPaint;
+                    target.FillRectangle(barX, barY, MonsterHpBarWidth * monster.Hp / monster.MaxHp, 14f);
+                }
+                target.StrokePaint = InkPaint;
+                target.StrokeWidth = 2f;
+                target.StrokeRectangle(barX, barY, MonsterHpBarWidth, 14f);
+                // 血条下方显示：攻击 / 剩余血量。
+                DrawText(target, monster.Attack + "/" + monster.Hp, monster.CenterX + shakeX, barY + 38f, 24f, Muted);
+
+                // 玩家点击指定的目标：怪物上方显示向下的三角箭头。
+                if (monster == markedTarget)
+                {
+                    const float markerWidth = 64f;
+                    const float markerHeight = 44f;
+                    var markerBottom = MonsterCenterY - MonsterHeight / 2f + dropOffset - 16f;
+                    target.FillPaint = InkPaint;
+                    target.FillTriangle(
+                        monster.CenterX + shakeX - markerWidth / 2f,
+                        markerBottom - markerHeight,
+                        monster.CenterX + shakeX + markerWidth / 2f,
+                        markerBottom - markerHeight,
+                        monster.CenterX + shakeX,
+                        markerBottom);
+                }
+            }
+            else
+            {
+                target.DrawImage(
+                    DefeatedImage,
+                    monster.CenterX - 95f + shakeX,
+                    MonsterCenterY - 80f + dropOffset,
+                    190f,
+                    158f);
+            }
+        }
+    }
+
+    /// <summary>受击后的横向衰减震动。</summary>
+    private static float GetMonsterShakeOffset(Monster monster, long nowMs)
+    {
+        if (monster != hitMonster)
+        {
+            return 0f;
+        }
+
+        var elapsed = nowMs - hitShakeStartedMs;
+        if (elapsed < 0 || elapsed >= HitShakeDurationMs)
+        {
+            return 0f;
+        }
+
+        var t = elapsed / (float)HitShakeDurationMs;
+        return MathF.Sin(t * MathF.PI * 9f) * 16f * (1f - t);
+    }
+
+    private static void DrawEquipmentSlots(Canvas target)
+    {
+        for (var i = 0; i < EquipmentSlots.Length; i++)
+        {
+            var slot = EquipmentSlots[i];
+            var weapon = equippedSlots[i];
+            // 技能释放中：飞行武器的原槽位完全透明，但点击仍可查看武器信息。
+            var hideWeapon = phase == Phase.Attacking && weapon != null && weapon == attackWeapon;
+            // 拖动中的武器跟随指针绘制，不在原位重复显示。
+            var hideForDrag = dragActive && i == dragSlotIndex;
+
+            if (weapon == null)
+            {
+                target.FillPaint = SlotPaint;
+                target.FillCircle(slot.X, slot.Y, EquipmentRadius);
+                target.StrokePaint = MutedPaint;
+                target.StrokeWidth = 5f;
+                target.DrawLine(slot.X - 24f, slot.Y, slot.X + 24f, slot.Y);
+                target.DrawLine(slot.X, slot.Y - 24f, slot.X, slot.Y + 24f);
+                continue;
+            }
+
+            if (hideWeapon || hideForDrag)
+            {
+                continue;
+            }
+
+            // 已装备：装备位背景透明，只绘制武器，可超出框外。
+            DrawWeaponIcon(target, weapon, slot.X, slot.Y, weapon.SlotWidth, weapon.SlotHeight);
+        }
+    }
+
+    /// <summary>按武器自带的旋转角度与尺寸绘制图标（装备栏、详情、拖拽共用）。</summary>
+    private static void DrawWeaponIcon(Canvas target, Equipment weapon, float centerX, float centerY, float width, float height)
+    {
+        target.SaveState();
+        target.Translate(centerX, centerY);
+        target.RotateDegrees(weapon.SlotAngle);
+        target.DrawImage(weapon.Icon, -width / 2f, -height / 2f, width, height);
+        target.RestoreState();
+    }
+
+    private static void DrawChest(Canvas target, long nowMs)
+    {
+        if (phase != Phase.ChestDrop &&
+            phase != Phase.ChestReady &&
+            phase != Phase.ChestOpening)
+        {
+            return;
+        }
+
+        var offset = 0f;
+        var scale = 1f;
+        var angle = 0f;
+        var alpha = 1f;
+
+        if (phase == Phase.ChestDrop)
+        {
+            var progress = Math.Clamp((nowMs - chestDropStartedMs) / (float)ChestDropDurationMs, 0f, 1f);
+            var eased = 1f - (1f - progress) * (1f - progress);
+            offset = -ChestDropDistance * (1f - eased);
+        }
+        else if (phase == Phase.ChestReady)
+        {
+            angle = GetChestSwayAngle(nowMs);
+        }
+        else
+        {
+            // 开箱：快速左右抖动并放大弹出，末段逐渐淡出消失。
+            var progress = Math.Clamp((nowMs - chestOpeningStartedMs) / (float)ChestOpenDurationMs, 0f, 1f);
+            scale = 1f + MathF.Sin(progress * MathF.PI) * 0.18f;
+            angle = MathF.Sin(progress * MathF.PI * 10f) * 7f * (1f - progress);
+            if (progress > 0.55f)
+            {
+                alpha = 1f - (progress - 0.55f) / 0.45f;
+            }
+        }
+
+        target.Alpha = alpha;
+        target.SaveState();
+        target.Translate(ChestCenterX, ChestCenterY + offset);
+        target.RotateDegrees(angle);
+        target.DrawImage(
+            ChestImage,
+            -ChestWidth * scale / 2f,
+            -ChestHeight * scale / 2f,
+            ChestWidth * scale,
+            ChestHeight * scale);
+        target.RestoreState();
+        target.Alpha = 1f;
+    }
+
+    /// <summary>宝箱未被点击时，每隔几秒左右晃动一次。</summary>
+    private static float GetChestSwayAngle(long nowMs)
+    {
+        var elapsed = nowMs - chestReadyStartedMs;
+        if (elapsed < 0)
+        {
+            return 0f;
+        }
+
+        var cycle = elapsed % ChestSwayPeriodMs;
+        if (cycle >= ChestSwayWindowMs)
+        {
+            return 0f;
+        }
+
+        var t = cycle / (float)ChestSwayWindowMs;
+        return MathF.Sin(t * MathF.PI * 4f) * 8f * (1f - t);
+    }
+
+    private static float GetAttackProgress(long nowMs)
+    {
+        long duration;
+        if (attackWeapon is null)
+        {
+            duration = AttackDurationMs;
+        }
+        else
+        {
+            duration = attackWeapon == MagicWand ? WandAttackDurationMs : SwordAttackDurationMs;
+        }
+
+        return Math.Clamp((nowMs - attackStartedMs) / (float)duration, 0f, 1f);
+    }
+
+    /// <summary>按本次使用的武器绘制攻击特效。</summary>
+    private static void DrawWeaponAttack(Canvas target, long nowMs)
+    {
+        if (phase != Phase.Attacking || attackTarget is null || attackWeapon is null)
+        {
+            return;
+        }
+
+        if (attackWeapon == MagicWand)
+        {
+            DrawWandAttack(target, nowMs, attackWeapon);
+            return;
+        }
+
+        DrawSwordAttack(target, nowMs, attackWeapon);
+    }
+
+    private static int GetEquippedSlotIndex(Equipment weapon)
+    {
+        var index = Array.IndexOf(equippedSlots, weapon);
+        return index >= 0 ? index : 0;
+    }
+
+    /// <summary>
+    /// 新手剑特效：先从装备位旋转两圈移到主角身上，再快速撞向怪物，最后回到装备位。
+    /// </summary>
+    private static void DrawSwordAttack(Canvas target, long nowMs, Equipment weapon)
+    {
+        var progress = GetAttackProgress(nowMs);
+        var slot = EquipmentSlots[GetEquippedSlotIndex(weapon)];
+        var player = new PointF(PlayerCenterX, PlayerCenterY);
+        var targetPoint = new PointF(attackTarget!.CenterX, MonsterCenterY);
+        PointF position;
+        float angle;
+
+        if (progress < SwordFirstEndProgress)
+        {
+            var t = progress / SwordFirstEndProgress;
+            position = Lerp(slot, player, SmoothStep(t));
+            var direction = ToDegrees(MathF.Atan2(player.Y - slot.Y, player.X - slot.X)) + 180f;
+            // 第一段连续旋转两整圈（720 度），结束时与飞行方向对齐。
+            angle = SwordBaseAngle + (direction + 720f - SwordBaseAngle) * t;
+        }
+        else if (progress < SwordImpactProgress)
+        {
+            var t = SmoothStep(
+                (progress - SwordFirstEndProgress) / (SwordImpactProgress - SwordFirstEndProgress));
+            position = Lerp(player, targetPoint, t);
+            angle = ToDegrees(MathF.Atan2(targetPoint.Y - player.Y, targetPoint.X - player.X)) + 180f;
+        }
+        else
+        {
+            var t = Math.Clamp(
+                (progress - SwordImpactProgress) / (SwordReturnEndProgress - SwordImpactProgress),
+                0f,
+                1f);
+            position = Lerp(targetPoint, slot, SmoothStep(t));
+            angle = ToDegrees(MathF.Atan2(slot.Y - targetPoint.Y, slot.X - targetPoint.X)) + 180f;
+        }
+
+        target.SaveState();
+        target.Translate(position.X, position.Y);
+        target.RotateDegrees(angle);
+        target.DrawImage(
+            weapon.Icon,
+            -SwordSlotWidth / 2f,
+            -SwordSlotHeight / 2f,
+            SwordSlotWidth,
+            SwordSlotHeight);
+        target.RestoreState();
+    }
+
+    /// <summary>魔法杖特效：在装备栏转一圈并放大到 200%，然后向所有怪物发射魔法弹。</summary>
+    private static void DrawWandAttack(Canvas target, long nowMs, Equipment weapon)
+    {
+        var progress = GetAttackProgress(nowMs);
+        var slot = EquipmentSlots[GetEquippedSlotIndex(weapon)];
+        float angle;
+        float scale;
+        if (progress < WandSpinEndProgress)
+        {
+            var t = progress / WandSpinEndProgress;
+            angle = t * 360f;
+            scale = 1f + t;
+        }
+        else
+        {
+            var t = Math.Clamp(
+                (progress - WandSpinEndProgress) / (WandBoltEndProgress - WandSpinEndProgress),
+                0f,
+                1f);
+            angle = 360f;
+            scale = 2f - t;
+        }
+
+        target.SaveState();
+        target.Translate(slot.X, slot.Y);
+        target.RotateDegrees(weapon.SlotAngle + angle);
+        target.DrawImage(
+            weapon.Icon,
+            -weapon.SlotWidth * scale / 2f,
+            -weapon.SlotHeight * scale / 2f,
+            weapon.SlotWidth * scale,
+            weapon.SlotHeight * scale);
+        target.RestoreState();
+
+        if (progress < WandFireProgress || progress >= WandBoltEndProgress)
+        {
+            return;
+        }
+
+        // 魔法弹从装备位同时飞向所有本次被攻击的怪物。
+        var boltT = SmoothStep(
+            (progress - WandFireProgress) / (WandBoltEndProgress - WandFireProgress));
+        var from = new PointF(slot.X, slot.Y);
+        foreach (var monster in boltTargets)
+        {
+            var position = Lerp(from, new PointF(monster.CenterX, MonsterCenterY), boltT);
+            var size = WandBoltSize * (0.65f + 0.35f * boltT);
+            target.DrawImage(
+                MagicBoltImage,
+                position.X - size / 2f,
+                position.Y - size / 2f,
+                size,
+                size);
+        }
+    }
+
+    private static float ToDegrees(float radians)
+    {
+        return radians * (180f / MathF.PI);
+    }
+
+    /// <summary>
+    /// 掉落弹窗：使用画布实际尺寸计算中心点，不经过设计坐标缩放，
+    /// 因此在任意分辨率下标题、奖励名称与提示文字都严格居中。
+    /// </summary>
+    private static void DrawItemReveal(Canvas target, SizeF size, long nowMs)
+    {
+        if (chapter == 1)
+        {
+            // 第 1 章起奖励弹窗改成背包格子样式，点击后存入背包。
+            DrawBackpackRewardPopup(target, size, nowMs);
+            return;
+        }
+
+        var progress = Math.Clamp((nowMs - itemRevealStartedMs) / (float)ItemRevealGrowMs, 0f, 1f);
+        var eased = 1f - (1f - progress) * (1f - progress);
+        // 按设计尺寸等比换算，弹窗在不同分辨率下保持相同比例。
+        var scale = Math.Min(size.Width / DesignWidth, size.Height / DesignHeight);
+        var popupWidth = RewardPopupWidth * scale;
+        var popupHeight = RewardPopupHeight * scale;
+        var centerX = size.Width / 2f;
+        var centerY = size.Height / 2f;
+        var popupTop = centerY - popupHeight / 2f;
+
+        target.Alpha = eased;
+        target.FillPaint = new SolidPaint(Color.FromArgb(90, 0, 0, 0));
+        target.FillRectangle(0f, 0f, size.Width, size.Height);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(
+            centerX - popupWidth / 2f,
+            popupTop,
+            popupWidth,
+            popupHeight,
+            28f * scale);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f * scale;
+        target.StrokeRoundedRectangle(
+            centerX - popupWidth / 2f,
+            popupTop,
+            popupWidth,
+            popupHeight,
+            28f * scale);
+
+        DrawCenteredText(target, "恭喜获得", centerX, popupTop + RewardPopupTitleOffset * scale, 68f * scale, Ink);
+        DrawRewardImage(target, centerX, centerY, scale);
+        // 奖励文案可能较长（水晶 + 金币），用 Center 对齐直接按弹窗中心绘制。
+        DrawText(target, GetRewardText(), centerX, popupTop + RewardPopupAmountOffset * scale, 52f * scale, Ink);
+        DrawCenteredText(target, "点击领取", centerX, popupTop + RewardPopupHintOffset * scale, 34f * scale, Muted);
+        target.Alpha = 1f;
+    }
+
+    /// <summary>绘制奖励大图，按奖励类型选择素材，坐标与尺寸均为画布实际坐标。</summary>
+    private static void DrawRewardImage(Canvas target, float centerX, float centerY, float scale)
+    {
+        if (rewardKind == RewardKind.Coins)
+        {
+            var width = CoinRewardWidth * scale;
+            var height = CoinRewardHeight * scale;
+            target.DrawImage(GoldImage, centerX - width / 2f, centerY - height / 2f, width, height);
+            return;
+        }
+
+        if (rewardKind == RewardKind.Crystal)
+        {
+            var width = CrystalRewardWidth * scale;
+            var height = CrystalRewardHeight * scale;
+            target.DrawImage(CrystalImage, centerX - width / 2f, centerY - height / 2f, width, height);
+            return;
+        }
+
+        var swordWidth = RewardWidth * scale;
+        var swordHeight = RewardHeight * scale;
+        target.SaveState();
+        target.Translate(centerX, centerY);
+        target.RotateDegrees(SwordBaseAngle);
+        target.DrawImage(SwordImage, -swordWidth / 2f, -swordHeight / 2f, swordWidth, swordHeight);
+        target.RestoreState();
+    }
+
+    /// <summary>奖励文案：金币带数量，水晶为 +1，剑显示名称。</summary>
+    private static string GetRewardText()
+    {
+        if (rewardKind == RewardKind.Coins)
+        {
+            return "+" + FormatNumber(rewardCoins) + " 金币";
+        }
+
+        if (rewardKind == RewardKind.Crystal)
+        {
+            return rewardCoins > 0
+                ? "+1 突破水晶  +" + FormatNumber(rewardCoins) + " 金币"
+                : "+1 突破水晶";
+        }
+
+        return "新手剑";
+    }
+
+    /// <summary>
+    /// 第 1 章起的奖励弹窗：采用与背包一致的格子样式，
+    /// 展示本次获得的物品与数量，点击任意处存入背包。
+    /// </summary>
+    private static void DrawBackpackRewardPopup(Canvas target, SizeF size, long nowMs)
+    {
+        var progress = Math.Clamp((nowMs - itemRevealStartedMs) / (float)ItemRevealGrowMs, 0f, 1f);
+        var eased = 1f - (1f - progress) * (1f - progress);
+        var scale = Math.Min(size.Width / DesignWidth, size.Height / DesignHeight);
+        const float popupDesignWidth = 700f;
+        const float popupDesignHeight = 470f;
+        var popupWidth = popupDesignWidth * scale;
+        var popupHeight = popupDesignHeight * scale;
+        var centerX = size.Width / 2f;
+        var centerY = size.Height / 2f;
+        var popupTop = centerY - popupHeight / 2f;
+
+        target.Alpha = eased;
+        target.FillPaint = new SolidPaint(Color.FromArgb(90, 0, 0, 0));
+        target.FillRectangle(0f, 0f, size.Width, size.Height);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(
+            centerX - popupWidth / 2f,
+            popupTop,
+            popupWidth,
+            popupHeight,
+            28f * scale);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f * scale;
+        target.StrokeRoundedRectangle(
+            centerX - popupWidth / 2f,
+            popupTop,
+            popupWidth,
+            popupHeight,
+            28f * scale);
+
+        DrawText(target, "获得物品", centerX, popupTop + 62f * scale, 46f * scale, Ink);
+
+        // 背包格子：与个人信息面板的背包格子样式一致。
+        var slotSize = 200f * scale;
+        var slotX = centerX - slotSize / 2f;
+        var slotY = popupTop + 112f * scale;
+        target.FillPaint = SlotPaint;
+        target.FillRoundedRectangle(slotX, slotY, slotSize, slotSize, 16f * scale);
+        target.StrokePaint = MutedPaint;
+        target.StrokeWidth = 3f * scale;
+        target.StrokeRoundedRectangle(slotX, slotY, slotSize, slotSize, 16f * scale);
+
+        var iconWidth = 150f * scale;
+        var iconHeight = 86f * scale;
+        target.DrawImage(
+            GoldImage,
+            centerX - iconWidth / 2f,
+            slotY + 50f * scale,
+            iconWidth,
+            iconHeight);
+        DrawText(
+            target,
+            "x" + FormatNumber(rewardCoins),
+            centerX,
+            slotY + slotSize - 36f * scale,
+            34f * scale,
+            Ink);
+
+        DrawText(
+            target,
+            "点击存入背包",
+            centerX,
+            popupTop + popupHeight - 42f * scale,
+            30f * scale,
+            Muted);
+        target.Alpha = 1f;
+    }
+
+    /// <summary>点击后奖励缩小飞入对应位置：新手剑飞入左上装备位，金币飞入右上角计数。</summary>
+    private static void DrawItemFly(Canvas target, long nowMs)
+    {
+        var progress = Math.Clamp((nowMs - itemFlyStartedMs) / (float)ItemFlyDurationMs, 0f, 1f);
+        var eased = SmoothStep(progress);
+
+        if (rewardKind == RewardKind.Coins)
+        {
+            var center = Lerp(
+                new PointF(DesignWidth / 2f, RewardCenterY),
+                new PointF(
+                    CoinCounterIconX + CoinCounterIconWidth / 2f,
+                    CoinCounterIconY + CoinCounterIconHeight / 2f),
+                eased);
+            var width = CoinRewardWidth + (CoinCounterIconWidth - CoinRewardWidth) * eased;
+            var height = CoinRewardHeight + (CoinCounterIconHeight - CoinRewardHeight) * eased;
+            target.DrawImage(GoldImage, center.X - width / 2f, center.Y - height / 2f, width, height);
+            return;
+        }
+
+        if (rewardKind == RewardKind.Crystal)
+        {
+            var center = Lerp(
+                new PointF(DesignWidth / 2f, RewardCenterY),
+                new PointF(
+                    ButtonX[0] + ButtonWidth / 2f,
+                    ButtonIconY + ButtonIconSize / 2f),
+                eased);
+            var width = CrystalRewardWidth + (90f - CrystalRewardWidth) * eased;
+            var height = CrystalRewardHeight + (54f - CrystalRewardHeight) * eased;
+            target.DrawImage(CrystalImage, center.X - width / 2f, center.Y - height / 2f, width, height);
+            return;
+        }
+
+        var slot = EquipmentSlots[0];
+        var swordCenter = Lerp(
+            new PointF(DesignWidth / 2f, RewardCenterY),
+            new PointF(slot.X, slot.Y),
+            eased);
+        var swordWidth = RewardWidth + (SwordSlotWidth - RewardWidth) * eased;
+        var swordHeight = RewardHeight + (SwordSlotHeight - RewardHeight) * eased;
+
+        target.SaveState();
+        target.Translate(swordCenter.X, swordCenter.Y);
+        target.RotateDegrees(SwordBaseAngle);
+        target.DrawImage(SwordImage, -swordWidth / 2f, -swordHeight / 2f, swordWidth, swordHeight);
+        target.RestoreState();
+    }
+
+    /// <summary>金币获得提示：不常驻显示数量，只在获得时短暂出现“+100”并淡出。</summary>
+    private static void DrawCoinGain(Canvas target, long nowMs)
+    {
+        if (coinGainAmount <= 0)
+        {
+            return;
+        }
+
+        var elapsed = nowMs - coinGainShownMs;
+        if (elapsed < 0 || elapsed > CoinGainDurationMs)
+        {
+            return;
+        }
+
+        var t = elapsed / (float)CoinGainDurationMs;
+        var alpha = (int)(255f * (1f - t));
+        var y = CoinCounterIconY + CoinCounterIconHeight / 2f - 36f * t;
+        DrawText(
+            target,
+            "+" + FormatNumber(coinGainAmount),
+            CoinCounterIconX + CoinCounterIconWidth + 34f,
+            y,
+            44f,
+            Color.FromArgb(alpha, 26, 26, 26));
+    }
+
+    /// <summary>获得增幅水晶时在金币指示器下方短暂显示的 +N 提示。</summary>
+    private static void DrawAmplifyGain(Canvas target, long nowMs)
+    {
+        if (amplifyGainAmount <= 0)
+        {
+            return;
+        }
+
+        var elapsed = nowMs - amplifyGainShownMs;
+        if (elapsed < 0 || elapsed > CoinGainDurationMs)
+        {
+            return;
+        }
+
+        var t = elapsed / (float)CoinGainDurationMs;
+        var alpha = 1f - t;
+        var y = CoinCounterIconY + CoinCounterIconHeight + 54f - 34f * t;
+        target.SaveState();
+        target.Alpha = alpha;
+        target.DrawImage(AmplifyCrystalImage, CoinCounterIconX, y - 26f, 44f, 44f);
+        target.RestoreState();
+        DrawText(
+            target,
+            "+" + amplifyGainAmount,
+            CoinCounterIconX + 56f,
+            y,
+            38f,
+            Color.FromArgb((int)(255f * alpha), 26, 26, 26));
+    }
+
+    /// <summary>扣血飘字：受击位置上飘并淡出，数值为本次实际扣血量。</summary>
+    private static void DrawDamageNumbers(Canvas target, long nowMs)
+    {
+        for (var i = damageNumbers.Count - 1; i >= 0; i--)
+        {
+            if (nowMs - damageNumbers[i].StartMs >= DamageNumberDurationMs)
+            {
+                damageNumbers.RemoveAt(i);
+            }
+        }
+
+        foreach (var damage in damageNumbers)
+        {
+            var t = Math.Clamp((nowMs - damage.StartMs) / (float)DamageNumberDurationMs, 0f, 1f);
+            var alpha = (int)(255f * (1f - t * t));
+            if (alpha <= 0)
+            {
+                continue;
+            }
+
+            DrawText(
+                target,
+                "-" + damage.Value,
+                damage.X,
+                damage.Y - DamageNumberRise * t,
+                46f,
+                Color.FromArgb(alpha, 26, 26, 26));
+        }
+    }
+
+    /// <summary>背包网格左上角坐标，绘制与点击共用，保证命中判定与绘制一致。</summary>
+    private static void GetBackpackGridOrigin(out float gridX, out float gridY)
+    {
+        var gridWidth = BackpackColumns * BackpackSlotSize + (BackpackColumns - 1) * BackpackSlotGap;
+        gridX = ProfileBackpackX + (ProfileBackpackWidth - gridWidth) / 2f;
+        gridY = ProfileBackpackY + 20f;
+    }
+
+    /// <summary>个人信息面板里武器栏下方的独立功能按钮栏：4 个圆均匀分布，
+    /// 第一个是「增幅」，其余 3 个占位便于后续扩展。</summary>
+    private static void DrawProfileFunctionBar(Canvas target)
+    {
+        var panelInnerLeft = ProfilePanelX + ProfileFunctionButtonInnerPadX;
+        var panelInnerRight = ProfilePanelX + ProfilePanelWidth - ProfileFunctionButtonInnerPadX;
+        var usable = panelInnerRight - panelInnerLeft;
+        var step = usable / ProfileFunctionButtonCount;
+        var cx = panelInnerLeft + step * 0.5f;
+        var cy = ProfileFunctionButtonCenterY;
+
+        target.FillPaint = PaperPaint;
+        target.FillCircle(cx, cy, ProfileFunctionButtonRadius);
+
+        const float iconSize = 84f * 1.8f;
+        target.DrawImage(AmplifyEntryImage, cx - iconSize / 2f, cy - iconSize / 2f, iconSize, iconSize);
+
+        var labelY = cy + ProfileFunctionButtonRadius + 28f;
+        DrawText(target, "增幅", cx, labelY, 32f, amplifyCrystalCount > 0 ? Ink : Muted);
+    }
+
+    /// <summary>辅助：第 i 个功能按钮的中心 X（0 = 增幅）。</summary>
+    private static float GetProfileFunctionButtonCenterX(int i)
+    {
+        var panelInnerLeft = ProfilePanelX + ProfileFunctionButtonInnerPadX;
+        var panelInnerRight = ProfilePanelX + ProfilePanelWidth - ProfileFunctionButtonInnerPadX;
+        var usable = panelInnerRight - panelInnerLeft;
+        var step = usable / ProfileFunctionButtonCount;
+        return panelInnerLeft + step * (i + 0.5f);
+    }
+
+    private static bool HitTestAmplifyFunctionButton(float x, float y)
+    {
+        return IsInsideCircle(x, y, GetProfileFunctionButtonCenterX(0), ProfileFunctionButtonCenterY, ProfileFunctionButtonRadius);
+    }
+
+    private static void OpenAmplify()
+    {
+        profileOpen = false;
+        avatarPickerOpen = false;
+        amplifyOpen = true;
+    }
+
+    private static void CloseAmplify()
+    {
+        amplifyOpen = false;
+        // 增幅面板从个人信息打开，关闭后返回个人信息。
+        profileOpen = true;
+    }
+
+    /// <summary>形象选择弹窗：列出全部主角形象，点击切换，点空白关闭。</summary>
+    private static void DrawAvatarPicker(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(150, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(AvatarPickerX, AvatarPickerY, AvatarPickerWidth, AvatarPickerHeight, 24f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(AvatarPickerX, AvatarPickerY, AvatarPickerWidth, AvatarPickerHeight, 24f);
+
+        DrawText(target, "选择形象", DesignWidth / 2f, AvatarPickerY + 60f, 40f, Ink);
+
+        var totalWidth = PlayerImages.Length * AvatarPickerSlotSize + (PlayerImages.Length - 1) * AvatarPickerSlotGap;
+        var startX = AvatarPickerX + (AvatarPickerWidth - totalWidth) / 2f;
+        var slotY = AvatarPickerY + 120f;
+        var step = AvatarPickerSlotSize + AvatarPickerSlotGap;
+        for (var i = 0; i < PlayerImages.Length; i++)
+        {
+            var slotX = startX + i * step;
+            target.FillPaint = SlotPaint;
+            target.FillRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
+            target.StrokePaint = i == playerImageIndex ? InkPaint : MutedPaint;
+            target.StrokeWidth = i == playerImageIndex ? 5f : 3f;
+            target.StrokeRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
+
+            var scale = Math.Min(
+                (AvatarPickerSlotSize - 24f) / PlayerImageWidth,
+                (AvatarPickerSlotSize - 24f) / PlayerImageHeight);
+            var w = PlayerImageWidth * scale;
+            var h = PlayerImageHeight * scale;
+            target.DrawImage(
+                PlayerImages[i],
+                slotX + (AvatarPickerSlotSize - w) / 2f,
+                slotY + (AvatarPickerSlotSize - h) / 2f,
+                w,
+                h);
+        }
+
+        DrawText(target, "点击形象选择，点空白处关闭", DesignWidth / 2f, AvatarPickerY + AvatarPickerHeight - 36f, 24f, Muted);
+    }
+
+    private static void HandleAvatarPickerPressed(float x, float y)
+    {
+        var totalWidth = PlayerImages.Length * AvatarPickerSlotSize + (PlayerImages.Length - 1) * AvatarPickerSlotGap;
+        var startX = AvatarPickerX + (AvatarPickerWidth - totalWidth) / 2f;
+        var slotY = AvatarPickerY + 120f;
+        var step = AvatarPickerSlotSize + AvatarPickerSlotGap;
+        for (var i = 0; i < PlayerImages.Length; i++)
+        {
+            var slotX = startX + i * step;
+            if (x >= slotX && x <= slotX + AvatarPickerSlotSize &&
+                y >= slotY && y <= slotY + AvatarPickerSlotSize)
+            {
+                playerImageIndex = i;
+                avatarPickerOpen = false;
+                return;
+            }
+        }
+
+        // 未点中形象：直接关闭弹窗。
+        avatarPickerOpen = false;
+    }
+
+    private static void DrawAmplifyButton(Canvas target, float centerX, float centerY, string text, bool enabled, float radius)
+    {
+        target.FillPaint = enabled ? PaperPaint : new SolidPaint(Color.FromArgb(255, 240, 240, 240));
+        target.FillCircle(centerX, centerY, radius);
+        target.StrokePaint = enabled ? InkPaint : MutedPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeCircle(centerX, centerY, radius);
+        DrawText(target, text, centerX, centerY + 1f, radius * 1.6f, enabled ? Ink : Muted);
+    }
+
+    /// <summary>增幅面板：纵向 5 行 × 3 列，每行 [− 大圆 +] [Lv 小圆] [攻+血+ 文字]。</summary>
+    private static void DrawAmplifyPanel(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(255, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(AmplifyPanelX, AmplifyPanelY, AmplifyPanelWidth, AmplifyPanelHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(AmplifyPanelX, AmplifyPanelY, AmplifyPanelWidth, AmplifyPanelHeight, 30f);
+
+        DrawText(target, "×", AmplifyPanelX + AmplifyPanelWidth - 50f, AmplifyPanelY + 55f, 48f, Muted);
+        DrawText(target, "增幅", DesignWidth / 2f, AmplifyPanelY + 92f, 44f, Ink);
+
+        // 顶部信息行：水晶数量就是当前可用数量；加点消耗，减点返还。
+        var infoY = AmplifyPanelY + 175f;
+        target.DrawImage(AmplifyCrystalImage, AmplifyPanelX + 70f, infoY - 22f, 72f, 52f);
+        DrawText(target, "x " + amplifyCrystalCount, AmplifyPanelX + 165f, infoY + 3f, 30f, Ink);
+        DrawText(target, "当前 攻击：" + playerAttack + "  生命：" + playerMaxHp, DesignWidth / 2f, infoY + 3f, 28f, Muted);
+
+        // 纵向 5 行。
+        for (var i = 0; i < 5; i++)
+        {
+            var rowY = AmplifyRowTopY + i * AmplifyRowStepY;
+            var equipX = AmplifyRowEquipColCenterX;
+            var lvX = AmplifyRowLvColCenterX;
+            var minusX = equipX - AmplifyRowCtrlGapX;
+            var plusX = equipX + AmplifyRowCtrlGapX;
+
+            // 装备大圆。
+            target.FillPaint = SlotPaint;
+            target.FillCircle(equipX, rowY, AmplifyRowEquipR);
+            target.StrokePaint = slotAmplifyLevels[i] > 0 ? InkPaint : MutedPaint;
+            target.StrokeWidth = 5f;
+            target.StrokeCircle(equipX, rowY, AmplifyRowEquipR);
+            var weapon = equippedSlots[i];
+            if (weapon != null)
+            {
+                DrawWeaponIcon(target, weapon, equipX, rowY, weapon.SlotWidth, weapon.SlotHeight);
+            }
+            else
+            {
+                DrawText(target, "空", equipX, rowY, 28f, Muted);
+            }
+
+            // − / + 按钮（使用参数化半径）。
+            DrawAmplifyButton(target, minusX, rowY, "−", slotAmplifyLevels[i] > 0, AmplifyRowCtrlR);
+            DrawAmplifyButton(target, plusX, rowY, "+", amplifyCrystalCount > 0, AmplifyRowCtrlR);
+
+            // Lv 小圆。
+            target.FillPaint = slotAmplifyLevels[i] > 0 ? PaperPaint : new SolidPaint(Color.FromArgb(255, 245, 245, 245));
+            target.FillCircle(lvX, rowY, AmplifyRowLvR);
+            target.StrokePaint = slotAmplifyLevels[i] > 0 ? InkPaint : MutedPaint;
+            target.StrokeWidth = 5f;
+            target.StrokeCircle(lvX, rowY, AmplifyRowLvR);
+            DrawText(target, "Lv" + slotAmplifyLevels[i], lvX, rowY - 8f, 26f, slotAmplifyLevels[i] > 0 ? Ink : Muted);
+            DrawText(target, "+" + slotAmplifyLevels[i] * 10 + "%", lvX, rowY + 20f, 20f, Muted);
+
+            // 武器属性加成提示放在等级右侧，攻击与生命分两行显示。
+            var bonusX = lvX + AmplifyRowLvR + 70f;
+            var attackBonus = weapon != null ? GetEffectiveAttackBonus(weapon, i) : 10;
+            var hpBonus = weapon != null ? GetEffectiveMaxHpBonus(weapon, i) : 50;
+            DrawText(target, "攻+" + attackBonus, bonusX, rowY - 14f, 22f, Muted);
+            DrawText(target, "血+" + hpBonus, bonusX, rowY + 20f, 22f, Muted);
+        }
+
+        DrawText(target, "每个水晶给一个装备栏 +10% 属性（仅已装备生效），点 + 加点、点 − 减点", DesignWidth / 2f, AmplifyPanelY + AmplifyPanelHeight - 50f, 22f, Muted);
+    }
+
+    private static void HandleAmplifyPressed(float x, float y)
+    {
+        if (IsInsideCircle(x, y, AmplifyPanelX + AmplifyPanelWidth - 50f, AmplifyPanelY + 55f, 40f) ||
+            x < AmplifyPanelX || x > AmplifyPanelX + AmplifyPanelWidth ||
+            y < AmplifyPanelY || y > AmplifyPanelY + AmplifyPanelHeight)
+        {
+            CloseAmplify();
+            return;
+        }
+
+        for (var i = 0; i < 5; i++)
+        {
+            var rowY = AmplifyRowTopY + i * AmplifyRowStepY;
+            var equipX = AmplifyRowEquipColCenterX;
+            var minusX = equipX - AmplifyRowCtrlGapX;
+            var plusX = equipX + AmplifyRowCtrlGapX;
+
+            if (IsInsideCircle(x, y, minusX, rowY, AmplifyRowCtrlR) && slotAmplifyLevels[i] > 0)
+            {
+                slotAmplifyLevels[i]--;
+                amplifyCrystalCount++;
+                RecalculatePlayerStats();
+                return;
+            }
+            if (IsInsideCircle(x, y, plusX, rowY, AmplifyRowCtrlR) && amplifyCrystalCount > 0)
+            {
+                slotAmplifyLevels[i]++;
+                amplifyCrystalCount--;
+                RecalculatePlayerStats();
+                return;
+            }
+
+            if (IsInsideCircle(x, y, equipX, rowY, AmplifyRowEquipR) && equippedSlots[i] != null)
+            {
+                weaponInfoSlot = i;
+                return;
+            }
+        }
+    }
+
+    /// <summary>个人信息面板：形象、昵称等级攻击生命、武器栏、可下滑的 60 格背包。</summary>
+    private static void DrawProfilePanel(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(120, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(ProfilePanelX, ProfilePanelY, ProfilePanelWidth, ProfilePanelHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(ProfilePanelX, ProfilePanelY, ProfilePanelWidth, ProfilePanelHeight, 30f);
+
+        // 关闭按钮
+        DrawText(target, "×", ProfileCloseCenterX, ProfileCloseCenterY, 54f, Muted);
+
+        // 形象框：主角图片等比放入。
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRectangle(ProfilePortraitX, ProfilePortraitY, ProfilePortraitWidth, ProfilePortraitHeight);
+        var portraitScale = Math.Min(
+            (ProfilePortraitWidth - 24f) / PlayerImageWidth,
+            (ProfilePortraitHeight - 24f) / PlayerImageHeight);
+        var portraitWidth = PlayerImageWidth * portraitScale;
+        var portraitHeight = PlayerImageHeight * portraitScale;
+        target.DrawImage(
+            PlayerImage,
+            ProfilePortraitX + (ProfilePortraitWidth - portraitWidth) / 2f,
+            ProfilePortraitY + (ProfilePortraitHeight - portraitHeight) / 2f,
+            portraitWidth,
+            portraitHeight);
+
+        // 信息框：昵称、等级、攻击、生命。
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRectangle(ProfileInfoX, ProfileInfoY, ProfileInfoWidth, ProfileInfoHeight);
+        var infoCenterX = ProfileInfoX + ProfileInfoWidth / 2f;
+
+        // 金币与钻石数量移到面板顶部一行，避免压住昵称等信息。
+        target.DrawImage(GoldImage, ProfilePanelX + 40f, ProfilePanelY + 9f, 60f, 34f);
+        DrawTextRight(target, FormatNumber(coinCount), ProfilePanelX + 200f, ProfilePanelY + 26f, 30f, Ink);
+        target.DrawImage(DiamondImage, ProfilePanelX + 240f, ProfilePanelY + 9f, 34f, 34f);
+        DrawTextRight(target, FormatNumber(diamondCount), ProfilePanelX + 380f, ProfilePanelY + 26f, 30f, Ink);
+
+        DrawText(target, "昵称：" + PlayerNickname, infoCenterX, ProfileInfoY + 150f, 36f, Ink);
+        DrawText(target, "等级：" + PlayerLevel, infoCenterX, ProfileInfoY + 205f, 30f, Ink);
+        DrawText(target, "攻击：" + playerAttack, infoCenterX, ProfileInfoY + 250f, 30f, Ink);
+        DrawText(target, "生命：" + playerMaxHp, infoCenterX, ProfileInfoY + 295f, 30f, Ink);
+        DrawText(target, "点击查看详细属性", infoCenterX, ProfileInfoY + 340f, 24f, Muted);
+
+        // 武器栏：按槽位显示当前装备的武器，可拖动交换、点击查看。
+        for (var i = 0; i < ProfileWeaponCentersX.Length; i++)
+        {
+            var centerX = ProfileWeaponCentersX[i];
+            target.FillPaint = SlotPaint;
+            target.FillCircle(centerX, ProfileWeaponCenterY, ProfileWeaponRadius);
+            target.StrokePaint = MutedPaint;
+            target.StrokeWidth = 4f;
+            target.StrokeCircle(centerX, ProfileWeaponCenterY, ProfileWeaponRadius);
+
+            var weapon = equippedSlots[i];
+            if (weapon is null || (dragActive && dragFromProfile && i == dragSlotIndex))
+            {
+                continue;
+            }
+
+            DrawWeaponIcon(target, weapon, centerX, ProfileWeaponCenterY, weapon.SlotWidth, weapon.SlotHeight);
+        }
+
+        // 功能按钮栏：武器栏下方独立一行（4 个圆均匀分布，第一个是增幅）。
+        DrawProfileFunctionBar(target);
+
+        // 背包：一行 6 格，共 60 格，超出可视区域时可拖动下滑。
+        DrawText(target, "背包", DesignWidth / 2f, ProfileBackpackY - 30f, 30f, Muted);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(
+            ProfileBackpackX,
+            ProfileBackpackY,
+            ProfileBackpackWidth,
+            ProfileBackpackHeight,
+            18f);
+
+        GetBackpackGridOrigin(out var gridX, out var gridY);
+        var step = BackpackSlotSize + BackpackSlotGap;
+
+        target.ClipRect(
+            ProfileBackpackX + 2f,
+            ProfileBackpackY + 2f,
+            ProfileBackpackWidth - 4f,
+            ProfileBackpackHeight - 4f);
+        for (var i = 0; i < BackpackSlotCount; i++)
+        {
+            var slotX = gridX + i % BackpackColumns * step;
+            var slotY = gridY + i / BackpackColumns * step - profileScroll;
+            if (slotY + BackpackSlotSize < ProfileBackpackY ||
+                slotY > ProfileBackpackY + ProfileBackpackHeight)
+            {
+                continue;
+            }
+
+            target.FillPaint = SlotPaint;
+            target.FillRoundedRectangle(slotX, slotY, BackpackSlotSize, BackpackSlotSize, 12f);
+            target.StrokePaint = MutedPaint;
+            target.StrokeWidth = 3f;
+            target.StrokeRoundedRectangle(slotX, slotY, BackpackSlotSize, BackpackSlotSize, 12f);
+
+            // 突破水晶放在背包第一个格子里。
+            if (i == 0 && crystalCount > 0)
+            {
+                target.DrawImage(CrystalImage, slotX + 15f, slotY + 30f, 80f, 48f);
+                DrawTextRight(
+                    target,
+                    "x" + crystalCount,
+                    slotX + BackpackSlotSize - 12f,
+                    slotY + BackpackSlotSize - 18f,
+                    24f,
+                    Ink);
+            }
+        }
+        // 显式恢复整屏裁剪，避免影响后续滚动条与提示文字。
+        target.ClipRect(0f, 0f, DesignWidth, DesignHeight);
+
+        // 背包滚动条。
+        if (MaxProfileScroll > 0f)
+        {
+            var trackX = ProfileBackpackX + ProfileBackpackWidth + 14f;
+            var trackY = ProfileBackpackY + 10f;
+            var trackHeight = ProfileBackpackHeight - 20f;
+            var viewHeight = ProfileBackpackHeight - 40f;
+            var thumbHeight = trackHeight * viewHeight / (viewHeight + MaxProfileScroll);
+            var thumbY = trackY + (trackHeight - thumbHeight) * profileScroll / MaxProfileScroll;
+            target.FillPaint = new SolidPaint(Color.FromArgb(255, 226, 226, 226));
+            target.FillRoundedRectangle(trackX, trackY, 8f, trackHeight, 4f);
+            target.FillPaint = MutedPaint;
+            target.FillRoundedRectangle(trackX, thumbY, 8f, thumbHeight, 4f);
+        }
+
+        DrawText(target, "点击空白处关闭", DesignWidth / 2f, ProfilePanelY + ProfilePanelHeight + 48f, 26f, Muted);
+    }
+
+    /// <summary>强化面板：强化前后属性对比、消耗金币、确认按钮与装备背包。</summary>
+    private static void DrawEnhancePanel(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(120, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(EnhancePanelX, EnhancePanelY, EnhancePanelWidth, EnhancePanelHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(EnhancePanelX, EnhancePanelY, EnhancePanelWidth, EnhancePanelHeight, 30f);
+
+        DrawText(target, "×", ProfileCloseCenterX, ProfileCloseCenterY, 54f, Muted);
+        DrawText(target, "强化", DesignWidth / 2f, 205f, 44f, Ink);
+
+        // 顶部右侧金币余额。
+        target.DrawImage(GoldImage, 760f, 176f, 60f, 34f);
+        DrawTextRight(target, FormatNumber(coinCount), 930f, 194f, 28f, Ink);
+
+        var enhanceWeapon = EnhanceSelectedWeapon;
+        var enhanceLevel = enhanceWeapon?.EnhanceLevel ?? 0;
+        DrawEnhanceBox(target, EnhanceBeforeX, enhanceWeapon, enhanceLevel);
+        target.DrawImage(
+            EnhanceArrowImage,
+            EnhanceArrowCenterX - EnhanceArrowWidth / 2f,
+            EnhanceArrowCenterY - EnhanceArrowHeight / 2f,
+            EnhanceArrowWidth,
+            EnhanceArrowHeight);
+        // 右边框：根据当前选中的倍率展示本次实际强化后的等级。
+        var mult = CanShowBatchButtons ? enhanceSelectedMultiplier : 1;
+        var maxN = mult <= 0 ? int.MaxValue : mult;
+        var (actualCount, _) = enhanceWeapon != null ? CalcEnhanceBatch(enhanceWeapon, maxN) : (0, 0L);
+        DrawEnhanceBox(target, EnhanceAfterX, enhanceWeapon, enhanceLevel + actualCount);
+
+        DrawEnhanceCostText(target);
+
+        DrawEnhanceMainButton(target);
+        // 竖列倍率选项：仅用户点过右半展开、且允许展开时才绘制。
+        if (enhanceMultiplierExpanded && CanShowBatchButtons)
+        {
+            DrawEnhanceSideBatchButtons(target);
+        }
+        // 装备背包：列出所有已拥有的武器，点击可切换要强化的目标。
+        DrawText(target, "装备背包", DesignWidth / 2f, EnhanceBackpackY - 34f, 30f, Muted);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(
+            EnhanceBackpackX,
+            EnhanceBackpackY,
+            EnhanceBackpackWidth,
+            EnhanceBackpackHeight,
+            18f);
+
+        const float slotPadTop = 20f;
+        float slotTop = EnhanceBackpackY + slotPadTop;
+        float slotBot = EnhanceBackpackY + EnhanceBackpackHeight - slotPadTop;
+
+        for (var i = 0; i < ownedEquipment.Count; i++)
+        {
+            GetEnhanceGridSlot(i, out var slotX, out var slotY);
+            if (slotY + EnhanceSlotSize < slotTop || slotY > slotBot) continue;
+
+            var isSelected = ownedEquipment[i] == enhanceWeapon;
+            target.FillPaint = SlotPaint;
+            target.FillRoundedRectangle(slotX, slotY, EnhanceSlotSize, EnhanceSlotSize, 12f);
+            target.StrokePaint = isSelected ? InkPaint : MutedPaint;
+            target.StrokeWidth = isSelected ? 5f : 3f;
+            target.StrokeRoundedRectangle(slotX, slotY, EnhanceSlotSize, EnhanceSlotSize, 12f);
+
+            var weapon = ownedEquipment[i];
+            float iconW = EnhanceSlotSize * 0.78f;
+            float iconH = iconW * weapon.SlotHeight / weapon.SlotWidth;
+            if (iconH > EnhanceSlotSize * 0.7f)
+            {
+                iconH = EnhanceSlotSize * 0.7f;
+                iconW = iconH * weapon.SlotWidth / weapon.SlotHeight;
+            }
+            DrawWeaponIcon(target, weapon, slotX + EnhanceSlotSize / 2f, slotY + EnhanceSlotSize / 2f, iconW, iconH);
+            DrawTextRight(target, "Lv." + weapon.EnhanceLevel,
+                slotX + EnhanceSlotSize - 10f, slotY + EnhanceSlotSize - 16f, 24f, Ink);
+        }
+
+        DrawText(target, phase == Phase.EnhanceGuide
+                ? "将新手剑强化到 " + EnhanceGuideLevel + " 级"
+                : "点击空白处关闭",
+            DesignWidth / 2f,
+            EnhancePanelY + EnhancePanelHeight + 48f,
+            phase == Phase.EnhanceGuide ? 32f : 26f,
+            phase == Phase.EnhanceGuide ? Ink : Muted);
+    }
+
+    /// <summary>强化面板背包格子的左上角坐标（带滚动偏移）。</summary>
+    private static void GetEnhanceGridSlot(int index, out float x, out float y)
+    {
+        var gridWidth = EnhanceBackpackColumns * EnhanceSlotSize +
+                        (EnhanceBackpackColumns - 1) * EnhanceSlotGap;
+        var gridX = EnhanceBackpackX + (EnhanceBackpackWidth - gridWidth) / 2f;
+        const float gridTopPad = 20f;
+        var step = EnhanceSlotSize + EnhanceSlotGap;
+        x = gridX + index % EnhanceBackpackColumns * step;
+        y = EnhanceBackpackY + gridTopPad + index / EnhanceBackpackColumns * step + enhanceBackpackScrollOffset;
+    }
+
+    private static float EnhanceGridTotalHeight(int weaponCount)
+    {
+        if (weaponCount <= 0) return 0;
+        int rows = (weaponCount + EnhanceBackpackColumns - 1) / EnhanceBackpackColumns;
+        return rows * EnhanceSlotSize + (rows - 1) * EnhanceSlotGap;
+    }
+
+    private static float ClampEnhanceScroll(float offset)
+    {
+        const float pad = 20f;
+        float visible = EnhanceBackpackHeight - pad * 2;
+        float total = EnhanceGridTotalHeight(ownedEquipment.Count);
+        float min = total > visible ? -(total - visible) : 0f;
+        if (offset > 0) offset = 0;
+        if (offset < min) offset = min;
+        return offset;
+    }
+
+    /// <summary>
+    /// 强化面板的「消耗金币」文字：根据当前倍率动态计算实际能升几级 + 总消耗。
+    /// 单级时等同于"消耗金币 xxx"；批量时显示"强化 x 级  消耗 y 金币"。
+    /// 引导挖洞时也要重绘一次。
+    /// </summary>
+    private static void DrawEnhanceCostText(Canvas target)
+    {
+        var weapon = EnhanceSelectedWeapon;
+        var mult = CanShowBatchButtons ? enhanceSelectedMultiplier : 1;
+        if (weapon is null)
+        {
+            DrawText(target, "消耗金币 0", DesignWidth / 2f, EnhanceCostCenterY, 34f, Muted);
+            return;
+        }
+        var maxN = mult <= 0 ? int.MaxValue : mult;
+        var (actual, totalCost) = CalcEnhanceBatch(weapon, maxN);
+        var affordable = actual > 0;
+        string label = mult == 1
+            ? "消耗金币 " + FormatNumber(totalCost)
+            : "强化 " + actual + " 级  消耗 " + FormatNumber(totalCost) + " 金币";
+        DrawText(target, label, DesignWidth / 2f, EnhanceCostCenterY, 30f, affordable ? Ink : Muted);
+    }
+
+    /// <summary>主按钮：左半「强化」70%、右半当前倍率 30%，竖线分隔。</summary>
+    private static void DrawEnhanceMainButton(Canvas target)
+    {
+        var weapon = EnhanceSelectedWeapon;
+        var displayMult = CanShowBatchButtons ? enhanceSelectedMultiplier : 1;
+        string multLabel = displayMult == 0 ? "MAX" : "x" + displayMult;
+
+        // 只要选中了武器，按钮就亮着可点；金币够不够由红框文字实时提示实际效果。
+        var hasWeapon = weapon != null;
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(
+            EnhanceConfirmX, EnhanceConfirmY, EnhanceConfirmWidth, EnhanceConfirmHeight, 14f);
+        target.StrokePaint = hasWeapon ? InkPaint : MutedPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(
+            EnhanceConfirmX, EnhanceConfirmY, EnhanceConfirmWidth, EnhanceConfirmHeight, 14f);
+
+        target.StrokePaint = hasWeapon ? InkPaint : MutedPaint;
+        target.StrokeWidth = 2f;
+        target.DrawLine(EnhanceConfirmMidX, EnhanceConfirmY + 8f, EnhanceConfirmMidX, EnhanceConfirmY + EnhanceConfirmHeight - 8f);
+
+        var color = hasWeapon ? Ink : Muted;
+        var midY = EnhanceConfirmY + EnhanceConfirmHeight / 2f;
+        DrawText(target, "强化", (EnhanceConfirmX + EnhanceConfirmMidX) / 2f, midY, 30f, color);
+        DrawText(target, multLabel, (EnhanceConfirmMidX + EnhanceConfirmX + EnhanceConfirmWidth) / 2f, midY, 28f, color);
+    }
+
+    /// <summary>倍率菜单：MAX / x100 / x10 / x1，向上堆叠贴主按钮右半。所有档位始终可选。</summary>
+    private static void DrawEnhanceSideBatchButtons(Canvas target)
+    {
+        var weapon = EnhanceSelectedWeapon;
+        var hasWeapon = weapon != null;
+        var labels = new[] { "MAX", "x100", "x10", "x1" };
+        var counts = new[] { 0, 100, 10, 1 };
+
+        for (var i = 0; i < labels.Length; i++)
+        {
+            var top = EnhanceMenuTopY + i * (EnhanceMenuBtnH + EnhanceMenuBtnGap);
+            var selected = enhanceSelectedMultiplier == counts[i];
+
+            target.FillPaint = PaperPaint;
+            target.FillRoundedRectangle(EnhanceMenuX, top, EnhanceMenuWidth, EnhanceMenuBtnH, 6f);
+            // 选中项加粗黑框；其他只要有武器就亮，没武器才灰。
+            target.StrokePaint = selected ? InkPaint : (hasWeapon ? InkPaint : MutedPaint);
+            target.StrokeWidth = selected ? 4f : 3f;
+            target.StrokeRoundedRectangle(EnhanceMenuX, top, EnhanceMenuWidth, EnhanceMenuBtnH, 6f);
+
+            DrawText(target, labels[i],
+                EnhanceMenuX + EnhanceMenuWidth / 2f,
+                top + EnhanceMenuBtnH / 2f,
+                22f, hasWeapon ? Ink : Muted);
+        }
+    }
+
+    /// <summary>强化对比框：武器图片与对应等级属性。</summary>
+    private static void DrawEnhanceBox(Canvas target, float x, Equipment? weapon, int level)
+    {
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRectangle(x, EnhanceBoxY, EnhanceBoxWidth, EnhanceBoxHeight);
+
+        var centerX = x + EnhanceBoxWidth / 2f;
+        DrawText(target, "Lv." + level, centerX, EnhanceBoxY + 38f, 28f, Muted);
+        if (weapon != null)
+        {
+            var width = 200f;
+            var height = width * weapon.SlotHeight / weapon.SlotWidth;
+            if (height > EnhanceBoxHeight - 120f)
+            {
+                height = EnhanceBoxHeight - 120f;
+                width = height * weapon.SlotWidth / weapon.SlotHeight;
+            }
+
+            DrawWeaponIcon(target, weapon, centerX, EnhanceBoxY + 170f, width, height);
+            DrawText(target, "攻击 +" + weapon.AttackBonus * level, centerX, EnhanceBoxY + EnhanceBoxHeight + 40f, 30f, Ink);
+            DrawText(target, "生命 +" + weapon.MaxHpBonus * level, centerX, EnhanceBoxY + EnhanceBoxHeight + 84f, 30f, Ink);
+        }
+        else
+        {
+            DrawText(target, "暂无装备", centerX, EnhanceBoxY + 170f, 28f, Muted);
+        }
+    }
+
+    private static float SmoothStep(float t)
+    {
+        return t * t * (3f - 2f * t);
+    }
+
+    private static PointF Lerp(PointF from, PointF to, float t)
+    {
+        return new PointF(from.X + (to.X - from.X) * t, from.Y + (to.Y - from.Y) * t);
+    }
+
+    private static void DrawPlayer(Canvas target, long nowMs)
+    {
+        var offset = GetPlayerOffset(nowMs);
+        var walkBob = phase == Phase.Walking
+            ? MathF.Sin(GetWalkProgress(nowMs) * MathF.PI * 6f) * 14f
+            : 0f;
+        target.DrawImage(PlayerImage, PlayerImageX + offset.X, PlayerImageY + offset.Y + walkBob, PlayerImageWidth, PlayerImageHeight);
+
+        // 主角生命条
+        const float barX = 455f;
+        const float barY = 1242f;
+        const float barWidth = 200f;
+        const float barHeight = 16f;
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(barX, barY, barWidth, barHeight);
+        if (playerHp > 0)
+        {
+            target.FillPaint = InkPaint;
+            target.FillRectangle(barX, barY, barWidth * playerHp / playerMaxHp, barHeight);
+        }
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 2f;
+        target.StrokeRectangle(barX, barY, barWidth, barHeight);
+
+        DrawText(target, "生命 " + playerHp + "/" + playerMaxHp, DesignWidth / 2f, StatsTextY, 28f, Ink);
+    }
+
+    /// <summary>无装备攻击时主角撞向怪物；装备新手剑时第二段与剑一起撞向怪物，回收时一起返回。</summary>
+    private static PointF GetPlayerOffset(long nowMs)
+    {
+        if (phase != Phase.Attacking || attackTarget is null)
+        {
+            return default;
+        }
+
+        if (attackWeapon is null)
+        {
+            var progress = Math.Clamp((nowMs - attackStartedMs) / (float)AttackDurationMs, 0f, 1f);
+            var strength = MathF.Sin(MathF.PI * progress);
+            return new PointF(
+                (attackTarget.CenterX - PlayerCenterX) * strength,
+                (MonsterCenterY - PlayerCenterY) * strength);
+        }
+
+        if (attackWeapon == MagicWand)
+        {
+            // 魔法杖在装备位施法，主角保持原地。
+            return default;
+        }
+
+        var swordProgress = GetAttackProgress(nowMs);
+        float swordStrength;
+        if (swordProgress < SwordFirstEndProgress)
+        {
+            swordStrength = 0f;
+        }
+        else if (swordProgress < SwordImpactProgress)
+        {
+            swordStrength = SmoothStep(
+                (swordProgress - SwordFirstEndProgress) / (SwordImpactProgress - SwordFirstEndProgress));
+        }
+        else
+        {
+            swordStrength = 1f - SmoothStep(Math.Clamp(
+                (swordProgress - SwordImpactProgress) / (SwordReturnEndProgress - SwordImpactProgress),
+                0f,
+                1f));
+        }
+
+        return new PointF(
+            (attackTarget.CenterX - PlayerCenterX) * swordStrength,
+            (MonsterCenterY - PlayerCenterY) * swordStrength);
+    }
+
+    private static void DrawBottomButtons(Canvas target)
+    {
+        for (var i = 0; i < ButtonX.Length; i++)
+        {
+            var centerX = ButtonX[i] + ButtonWidth / 2f;
+            target.DrawImage(
+                ButtonIcons[i],
+                centerX - ButtonIconSize / 2f,
+                ButtonIconY,
+                ButtonIconSize,
+                ButtonIconSize);
+            DrawCenteredText(target, ButtonLabels[i], centerX, ButtonLabelY, 34f, Ink);
+        }
+    }
+
+    /// <summary>
+    /// 强化引导：第二关结束后暂停游戏，全屏覆盖黑色半透明滤镜，
+    /// 露出魔法少女讲解与装备按钮两个关键区域，引导强化到 3 级。
+    /// </summary>
+    private static void DrawEnhanceGuide(Canvas target, long nowMs)
+    {
+        FillFilterOverlay(target);
+
+        // 露出底部装备按钮：洞内铺回白底后重绘按钮。
+        target.SaveState();
+        target.ClipRect(
+            GuideButtonClearX,
+            GuideButtonClearY,
+            GuideButtonClearWidth,
+            GuideButtonClearHeight);
+        FillPaper(target);
+        DrawBottomButtons(target);
+        target.RestoreState();
+        target.ClipRect(0f, 0f, DesignWidth, DesignHeight);
+
+        // 魔法少女形象。
+        target.DrawImage(MagicGirlImage, 90f, GuideClearY + 110f, 300f, 383f);
+
+        // 引导文本框：先铺白底 + 描边，四行文字作为整体嵌在框内居中。
+        const float guideBoxLeft = 465f;
+        const float guideBoxTop = 512f;
+        const float guideBoxWidth = 540f;
+        const float guideBoxHeight = 330f;
+        const float guideBoxCenterX = guideBoxLeft + guideBoxWidth / 2f;
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(guideBoxLeft, guideBoxTop, guideBoxWidth, guideBoxHeight, 28f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(guideBoxLeft, guideBoxTop, guideBoxWidth, guideBoxHeight, 28f);
+        // 引擎的 Left 水平对齐不可靠（实测按传入 x 当居中处理），
+        // 这里直接用 Center 对齐按框中心绘制，避免人工测量宽度导致的整体左移。
+        DrawText(target, "前面好像有很厉害的魔兽", guideBoxCenterX, guideBoxTop + 74f, 38f, Ink);
+        DrawText(target, "把装备强化一下再过去吧", guideBoxCenterX, guideBoxTop + 138f, 34f, Ink);
+        DrawText(target, "点击下方「装备」按钮", guideBoxCenterX, guideBoxTop + 200f, 34f, Ink);
+        DrawText(target, "当前 Lv." + NoviceSword.EnhanceLevel, guideBoxCenterX, guideBoxTop + 262f, 30f, Muted);
+
+        // 指向装备按钮的箭头（qhjt 旋转 90 度朝下），上下轻微浮动。
+        var bob = MathF.Sin(nowMs % 1000 / 1000f * MathF.PI * 2f) * 14f;
+        var arrowCenterX = ButtonX[0] + ButtonWidth / 2f;
+        target.SaveState();
+        target.Translate(arrowCenterX, ButtonIconY - 150f + bob);
+        target.RotateDegrees(90f);
+        target.DrawImage(EnhanceArrowImage, -75f, -48f, 150f, 96f);
+        target.RestoreState();
+    }
+
+    /// <summary>
+    /// 开局引导：全屏暗化并展示魔法少女对话，点击后才开始战斗。
+    /// </summary>
+    private static void DrawIntroGuide(Canvas target)
+    {
+        FillFilterOverlay(target);
+
+        // 魔法少女形象。
+        target.DrawImage(MagicGirlImage, 15f, 500f, 255f, 325f);
+
+        // 引导对话气泡。
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(300f, 270f, 740f, 150f, 24f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(300f, 270f, 740f, 150f, 24f);
+        DrawCenteredText(target, "来不及解释了", 670f, 322f, 38f, Ink);
+        DrawCenteredText(target, "先应对眼前的魔兽吧", 670f, 378f, 38f, Ink);
+
+        // 点击开始提示。
+        DrawCenteredText(target, "点击任意处开始战斗", DesignWidth / 2f, 1400f, 34f, Paper);
+    }
+
+    /// <summary>
+    /// 1-1 赠杖引导：暗化全屏，魔法少女赠送简易魔法杖，点击后进入战斗。
+    /// </summary>
+    private static void DrawWeaponGiftGuide(Canvas target)
+    {
+        FillFilterOverlay(target);
+
+        target.DrawImage(MagicGirlImage, 15f, 500f, 255f, 325f);
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(300f, 270f, 740f, 150f, 24f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(300f, 270f, 740f, 150f, 24f);
+        DrawText(target, "这里的怪物有点厉害", 670f, 322f, 38f, Ink);
+        DrawText(target, "这个先借你用", 670f, 378f, 38f, Ink);
+
+        // 魔杖展示区：在暗化层上挖出一张白色卡片，避免和主角线条重叠而看不清。
+        const float cardWidth = 460f;
+        const float cardHeight = 380f;
+        var cardX = (DesignWidth - cardWidth) / 2f;
+        const float cardY = 430f;
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(cardX, cardY, cardWidth, cardHeight, 28f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(cardX, cardY, cardWidth, cardHeight, 28f);
+
+        DrawWeaponIcon(
+            target,
+            MagicWand,
+            DesignWidth / 2f,
+            cardY + 150f,
+            170f,
+            170f * MagicWand.SlotHeight / MagicWand.SlotWidth);
+        DrawText(target, MagicWand.Name, DesignWidth / 2f, cardY + 300f, 36f, Ink);
+
+        DrawText(target, "点击任意处继续", DesignWidth / 2f, 1460f, 34f, Paper);
+    }
+
+    /// <summary>武器详情弹窗：属性、技能、特效、简介，并提供「更换」「卸下」。</summary>
+    private static void DrawWeaponInfoPopup(Canvas target)
+    {
+        var weapon = equippedSlots[weaponInfoSlot];
+        if (weapon is null)
+        {
+            return;
+        }
+
+        target.FillPaint = new SolidPaint(Color.FromArgb(130, 0, 0, 0));
+        target.FillRectangle(0f, 0f, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(WeaponInfoX, WeaponInfoY, WeaponInfoWidth, WeaponInfoHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(WeaponInfoX, WeaponInfoY, WeaponInfoWidth, WeaponInfoHeight, 30f);
+
+        DrawText(target, "×", WeaponInfoCloseCenterX, WeaponInfoCloseCenterY, 50f, Muted);
+        DrawText(target, weapon.Name, DesignWidth / 2f, WeaponInfoY + 80f, 44f, Ink);
+        DrawText(target, weapon.TagText, DesignWidth / 2f, WeaponInfoY + 136f, 28f, Muted);
+
+        var iconWidth = 200f;
+        var iconHeight = iconWidth * weapon.SlotHeight / weapon.SlotWidth;
+        if (iconHeight > 190f)
+        {
+            iconHeight = 190f;
+            iconWidth = iconHeight * weapon.SlotWidth / weapon.SlotHeight;
+        }
+
+        DrawWeaponIcon(target, weapon, DesignWidth / 2f, WeaponInfoY + 290f, iconWidth, iconHeight);
+
+        var attack = weapon.AttackBonus * (weapon.EnhanceLevel + 1);
+        var hp = weapon.MaxHpBonus * (weapon.EnhanceLevel + 1);
+        DrawText(target, "等级 Lv." + weapon.EnhanceLevel, DesignWidth / 2f, WeaponInfoY + 420f, 28f, Muted);
+        DrawText(target, "攻击 +" + attack + "    生命 +" + hp, DesignWidth / 2f, WeaponInfoY + 460f, 30f, Ink);
+
+        var textCenterX = DesignWidth / 2f;
+        const float innerWidth = WeaponInfoWidth - 120f;
+        DrawText(target, "技能", textCenterX, WeaponInfoY + 512f, 28f, Ink);
+        DrawWrappedText(target, weapon.Skill, textCenterX, WeaponInfoY + 552f, 26f, Muted, innerWidth, 34f);
+        DrawText(target, "简介：" + weapon.Description, textCenterX, WeaponInfoY + 660f, 26f, Muted);
+
+        DrawWeaponInfoButton(target, WeaponInfoX + 60f, "更换");
+        DrawWeaponInfoButton(target, WeaponInfoX + WeaponInfoWidth - 60f - WeaponInfoButtonWidth, "卸下");
+    }
+
+    private static void DrawWeaponInfoButton(Canvas target, float x, string text)
+    {
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(x, WeaponInfoButtonY, WeaponInfoButtonWidth, WeaponInfoButtonHeight, 16f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(x, WeaponInfoButtonY, WeaponInfoButtonWidth, WeaponInfoButtonHeight, 16f);
+        DrawText(target, text, x + WeaponInfoButtonWidth / 2f, WeaponInfoButtonY + WeaponInfoButtonHeight / 2f, 36f, Ink);
+    }
+
+    /// <summary>更换装备弹窗：列出背包里未装备的武器，点击即装备到目标槽位。</summary>
+    private static void DrawWeaponPickerPopup(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(130, 0, 0, 0));
+        target.FillRectangle(0f, 0f, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(WeaponPickerX, WeaponPickerY, WeaponPickerWidth, WeaponPickerHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(WeaponPickerX, WeaponPickerY, WeaponPickerWidth, WeaponPickerHeight, 30f);
+
+        DrawText(
+            target,
+            "×",
+            WeaponPickerX + WeaponPickerWidth - 46f,
+            WeaponPickerY + 46f,
+            50f,
+            Muted);
+        DrawText(target, "选择装备", DesignWidth / 2f, WeaponPickerY + 72f, 40f, Ink);
+
+        var available = GetAvailableWeapons();
+        if (available.Count == 0)
+        {
+            DrawText(target, "背包里没有其他装备", DesignWidth / 2f, WeaponPickerY + 360f, 30f, Muted);
+            return;
+        }
+
+        var count = Math.Min(available.Count, WeaponPickerMaxRows);
+        var rowX = WeaponPickerX + 50f;
+        var rowWidth = WeaponPickerWidth - 100f;
+        for (var i = 0; i < count; i++)
+        {
+            var rowY = WeaponPickerY + 150f + i * WeaponPickerRowHeight;
+            target.FillPaint = SlotPaint;
+            target.FillRoundedRectangle(rowX, rowY, rowWidth, WeaponPickerRowHeight - 16f, 16f);
+            target.StrokePaint = MutedPaint;
+            target.StrokeWidth = 3f;
+            target.StrokeRoundedRectangle(rowX, rowY, rowWidth, WeaponPickerRowHeight - 16f, 16f);
+
+            var weapon = available[i];
+            var iconWidth = 100f;
+            var iconHeight = iconWidth * weapon.SlotHeight / weapon.SlotWidth;
+            if (iconHeight > 96f)
+            {
+                iconHeight = 96f;
+                iconWidth = iconHeight * weapon.SlotWidth / weapon.SlotHeight;
+            }
+
+            DrawWeaponIcon(target, weapon, rowX + 80f, rowY + (WeaponPickerRowHeight - 16f) / 2f, iconWidth, iconHeight);
+            DrawText(target, weapon.Name, rowX + rowWidth / 2f + 40f, rowY + 44f, 34f, Ink);
+            DrawText(target, weapon.TagText, rowX + rowWidth / 2f + 40f, rowY + 88f, 26f, Muted);
+        }
+
+        DrawText(
+            target,
+            "点击空白处关闭",
+            DesignWidth / 2f,
+            WeaponPickerY + WeaponPickerHeight - 42f,
+            26f,
+            Muted);
+    }
+
+    /// <summary>按最大宽度折行绘制文本（中文字符按一个字号宽度估算）。</summary>
+    private static void DrawWrappedText(
+        Canvas target,
+        string text,
+        float centerX,
+        float startY,
+        float fontSize,
+        Color color,
+        float maxWidth,
+        float lineHeight)
+    {
+        var maxChars = Math.Max(1, (int)(maxWidth / fontSize));
+        var lineY = startY;
+        for (var index = 0; index < text.Length; index += maxChars)
+        {
+            var length = Math.Min(maxChars, text.Length - index);
+            DrawText(target, text.Substring(index, length), centerX, lineY, fontSize, color);
+            lineY += lineHeight;
+        }
+    }
+
+    /// <summary>
+    /// 第一关宝箱引导：全屏暗化后重新绘制洞内场景露出宝箱，
+    /// 并由魔法少女提示打开宝箱。
+    /// </summary>
+    private static void DrawChestGuide(Canvas target, long nowMs)
+    {
+        FillFilterOverlay(target);
+
+        // 洞内铺回白纸底后重绘场景，保证洞内是完整画面。
+        target.SaveState();
+        target.ClipRect(
+            ChestGuideHoleX,
+            ChestGuideHoleY,
+            ChestGuideHoleWidth,
+            ChestGuideHoleHeight);
+        FillPaper(target);
+        DrawDecorations(target, nowMs);
+        DrawLevelBar(target);
+        DrawMonsters(target, nowMs);
+        DrawChest(target, nowMs);
+        DrawEquipmentSlots(target);
+        DrawPlayer(target, nowMs);
+        DrawWeaponAttack(target, nowMs);
+        DrawBottomButtons(target);
+        DrawCoinGain(target, nowMs);
+        DrawAmplifyGain(target, nowMs);
+        target.RestoreState();
+        target.ClipRect(0f, 0f, DesignWidth, DesignHeight);
+
+        // 魔法少女形象与提示。
+        target.DrawImage(MagicGirlImage, 15f, 500f, 255f, 325f);
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(300f, 270f, 740f, 150f, 24f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(300f, 270f, 740f, 150f, 24f);
+        DrawCenteredText(target, "好像获得了一件好装备", 670f, 322f, 38f, Ink);
+        DrawCenteredText(target, "快打开宝箱看看", 670f, 378f, 38f, Ink);
+    }
+
+    /// <summary>强化引导打开面板时，暗化面板并露出「消耗金币」+「批量预览」+「档位按钮」区域。</summary>
+    private static void DrawEnhanceConfirmGuide(Canvas target)
+    {
+        FillFilterOverlay(target);
+
+        // 洞区覆盖单级花费 + 主按钮（引导阶段菜单不会展开）。
+        const float holePadding = 30f;
+        var holeTop = EnhanceCostCenterY - 45f;
+        var holeBottom = EnhanceConfirmY + EnhanceConfirmHeight + holePadding;
+        var holeLeft = EnhanceConfirmX - holePadding;
+        var holeRight = EnhanceConfirmX + EnhanceConfirmWidth + holePadding;
+
+        target.SaveState();
+        target.ClipRect(holeLeft, holeTop, holeRight - holeLeft, holeBottom - holeTop);
+        FillPaper(target);
+        DrawEnhanceCostText(target);
+        DrawEnhanceMainButton(target);
+        target.RestoreState();
+        target.ClipRect(0f, 0f, DesignWidth, DesignHeight);
+
+        DrawText(target, "先把武器升到3级吧", DesignWidth / 2f, holeTop - 25f, 34f, Paper);
+    }
+
+    /// <summary>整屏铺白纸底（受当前裁剪限制）。</summary>
+    private static void FillPaper(Canvas target)
+    {
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(0f, 0f, DesignWidth, DesignHeight);
+    }
+
+    /// <summary>绘制全屏黑色半透明滤镜（单块填充，不会出现拼接亮缝）。</summary>
+    private static void FillFilterOverlay(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(170, 0, 0, 0));
+        target.FillRectangle(0f, 0f, DesignWidth, DesignHeight);
+    }
+
+    private static void DrawDeadPopup(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(90, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(PopupX, DeadPopupY, PopupWidth, DeadPopupHeight, 24f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(PopupX, DeadPopupY, PopupWidth, DeadPopupHeight, 24f);
+
+        DrawText(target, "你倒下了", DesignWidth / 2f, DeadPopupY + 108f, 56f, Ink);
+
+        for (var i = 0; i < DeadButtonTexts.Length; i++)
+        {
+            var buttonY = DeadButtonTop + i * (DeadButtonHeight + DeadButtonGap);
+            target.FillPaint = PaperPaint;
+            target.FillRoundedRectangle(DeadButtonX, buttonY, DeadButtonWidth, DeadButtonHeight, 16f);
+            target.StrokePaint = InkPaint;
+            target.StrokeWidth = 5f;
+            target.StrokeRoundedRectangle(DeadButtonX, buttonY, DeadButtonWidth, DeadButtonHeight, 16f);
+            DrawText(target, DeadButtonTexts[i], DesignWidth / 2f, buttonY + DeadButtonHeight / 2f, 38f, Ink);
+        }
+    }
+
+    /// <summary>0-3 通关弹窗：展示魔法少女，点击「前进」进入第 1 章 1-1。</summary>
+    private static void DrawTutorialClearPopup(Canvas target)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(110, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        const float popupWidth = 780f;
+        const float popupHeight = 620f;
+        const float popupY = 700f;
+        var popupX = (DesignWidth - popupWidth) / 2f;
+
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(popupX, popupY, popupWidth, popupHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(popupX, popupY, popupWidth, popupHeight, 30f);
+
+        target.DrawImage(MagicGirlImage, popupX + 40f, popupY + 70f, 240f, 306f);
+
+        var textCenterX = popupX + 510f;
+        DrawText(target, "你已经掌握基础操作了", textCenterX, popupY + 150f, 34f, Ink);
+        DrawText(target, "前面就是「初始之地」了", textCenterX, popupY + 212f, 34f, Ink);
+
+        const float buttonWidth = 380f;
+        const float buttonHeight = 100f;
+        var buttonX = (DesignWidth - buttonWidth) / 2f;
+        var buttonY = popupY + 440f;
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(buttonX, buttonY, buttonWidth, buttonHeight, 16f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 5f;
+        target.StrokeRoundedRectangle(buttonX, buttonY, buttonWidth, buttonHeight, 16f);
+        DrawText(target, "前进", DesignWidth / 2f, buttonY + buttonHeight / 2f, 40f, Ink);
+    }
+
+    /// <summary>
+    /// 按实际测量宽度居中绘制文本（左侧对齐 + 手动偏移），
+    /// 不依赖对齐标志，保证任意分辨率与缩放比例下都严格居中。
+    /// </summary>
+    private static void DrawCenteredText(Canvas target, string text, float centerX, float y, float fontSize, Color color)
+    {
+        if (fontId < 0)
+        {
+            return;
+        }
+
+        target.FontFaceId(fontId);
+        target.FontSize = fontSize;
+        target.TextAlign = TextAlign.Left | TextAlign.Middle;
+        target.FillPaint = color;
+        var advance = target.MeasureText(0f, 0f, text).advance;
+        target.DrawText(centerX - advance / 2f, y, text);
+    }
+
+    /// <summary>
+    /// 按实测墨迹框中心绘制文本：水平用 Center 对齐（x 即文本中心），
+    /// 垂直用基线 + 实测墨迹上下边界反推，落点只由目标中心决定，
+    /// 不依赖 TextAlign.Middle 的行盒换算，也不会因绘制时机不同而上下移动。
+    /// </summary>
+    private static void DrawInkCenteredText(Canvas target, string text, float centerX, float centerY, float fontSize, Color color)
+    {
+        if (fontId < 0)
+        {
+            return;
+        }
+
+        target.FontFaceId(fontId);
+        target.FontSize = fontSize;
+        target.TextAlign = TextAlign.Left;
+        target.FillPaint = color;
+        var metrics = target.MeasureText(0f, 0f, text);
+        var inkCenterOffset = metrics.bounds.Top + metrics.bounds.Height / 2f;
+        target.TextAlign = TextAlign.Center;
+        target.DrawText(centerX, centerY - inkCenterOffset, text);
+    }
+
+    private static void DrawText(Canvas target, string text, float x, float y, float fontSize, Color color)
+    {
+        if (fontId < 0)
+        {
+            return;
+        }
+
+        target.FontFaceId(fontId);
+        target.FontSize = fontSize;
+        target.TextAlign = TextAlign.Center | TextAlign.Middle;
+        target.FillPaint = color;
+        target.DrawText(x, y, text);
+    }
+
+    private static void DrawTextRight(Canvas target, string text, float rightX, float y, float fontSize, Color color)
+    {
+        if (fontId < 0)
+        {
+            return;
+        }
+
+        target.FontFaceId(fontId);
+        target.FontSize = fontSize;
+        target.TextAlign = TextAlign.Right | TextAlign.Middle;
+        target.FillPaint = color;
+        target.DrawText(rightX, y, text);
+    }
+
+    /// <summary>大数值显示：一万以上按万/亿/兆/京换算，最多保留两位小数。</summary>
+    private static string FormatNumber(long value)
+    {
+        if (value < 10000)
+        {
+            return value.ToString();
+        }
+
+        string[] units = { "", "万", "亿", "兆", "京" };
+        var scaled = (double)value;
+        var unit = 0;
+        while (scaled >= 10000 && unit < units.Length - 1)
+        {
+            scaled /= 10000;
+            unit++;
+        }
+
+        return scaled.ToString("0.##") + units[unit];
+    }
+
+    private static void Stop()
+    {
+        if (canvas is { IsValid: true })
+        {
+            canvas.OnRender -= Draw;
+            canvas.OnPointerPressed -= OnPointerPressed;
+            canvas.OnPointerCapturedMove -= OnPointerMoved;
+            canvas.OnPointerReleased -= OnPointerReleased;
+        }
+        canvas = null;
+        if (page is { IsValid: true })
+        {
+            page.Dispose();
+        }
+        page = null;
+    }
+}
+#endif

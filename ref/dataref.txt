@@ -1,0 +1,17 @@
+# GameData IFile resource manifest
+# Total Resources: 14
+
+image/品质框=优秀.png
+image/品质框=传说.png
+image/品质框=史诗.png
+image/品质框=垃圾.png
+image/品质框=普通.png
+image/品质框=神话.png
+image/品质框=稀有.png
+image/底框=优秀.png
+image/底框=传说.png
+image/底框=史诗.png
+image/底框=垃圾.png
+image/底框=普通.png
+image/底框=神话.png
+image/底框=稀有.png
