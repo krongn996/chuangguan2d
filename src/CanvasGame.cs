@@ -73,6 +73,16 @@ public sealed class CanvasGame : IGameClass
         public int EnhanceLevel { get; set; }
         // 下一次强化需要的金币：每把武器独立计算，首次为基础费用，之后逐次递增。
         public long EnhanceCost { get; set; } = EnhanceBaseCost;
+        // 品阶：默认 0 阶，每升一阶武器属性 ×1.1（阶乘）。
+        public int Grade { get; set; }
+        /// <summary>品阶倍率：Grade 阶 → 1.1^Grade，默认 1。</summary>
+        public float GradeMultiplier => (float)Math.Pow(1.1, Grade);
+        /// <summary>实际攻击加成 = 基础 × (1 + EnhanceLevel) × GradeMultiplier。</summary>
+        public int EffectiveAttackBonus =>
+            (int)Math.Round(AttackBonus * (1 + EnhanceLevel) * GradeMultiplier);
+        /// <summary>实际血量加成 = 基础 × (1 + EnhanceLevel) × GradeMultiplier。</summary>
+        public int EffectiveMaxHpBonus =>
+            (int)Math.Round(MaxHpBonus * (1 + EnhanceLevel) * GradeMultiplier);
         public string TagText => string.Join("、", Tags.Select(TagToText));
 
         private static string TagToText(EquipTag tag)
@@ -671,6 +681,36 @@ public sealed class CanvasGame : IGameClass
     private static int enhanceSelectedMultiplier = 1;
     // 主按钮右半被点中展开倍率竖列（1-1 之后、非引导阶段才允许展开）。
     private static bool enhanceMultiplierExpanded;
+    // 强化面板 Tab：0 = 强化（Enhance），1 = 升阶（GradeUp）。
+    private static int enhanceTab;
+    // 升阶消耗碎片计算：G=武器品阶，L=人物等级。
+    private static int GetGradeUpCost(int weaponGrade)
+    {
+        var L = PlayerLevel;
+        var G = weaponGrade;
+        if (G < L - 1) return 1;
+        if (G == L - 1) return 10;
+        if (G == L) return 100;
+        // G > L：每高一级 ×10 → 10^(G-L+2)
+        return (int)Math.Pow(10, G - L + 2);
+    }
+    private static bool CanGradeUp(Equipment weapon)
+    {
+        return weapon != null &&
+               weaponShardCounts.TryGetValue(weapon.Id, out var n) &&
+               n >= GetGradeUpCost(weapon.Grade);
+    }
+    private static bool TryGradeUp(Equipment weapon)
+    {
+        if (weapon == null) return false;
+        var cost = GetGradeUpCost(weapon.Grade);
+        if (!weaponShardCounts.TryGetValue(weapon.Id, out var n) || n < cost) return false;
+        weaponShardCounts[weapon.Id] = n - cost;
+        weapon.Grade += 1;
+        RecalculatePlayerStats();
+        TrySave();
+        return true;
+    }
     private static bool settingsOpen;
     // 设置项：跳过宝箱动画，直接展示奖励入包。
     private static bool skipChestAnimation;
@@ -1435,6 +1475,7 @@ public sealed class CanvasGame : IGameClass
         {
             w.EnhanceLevel = 0;
             w.EnhanceCost = EnhanceBaseCost;
+            w.Grade = 0;
         }
         enhanceGuideDone = false;
         levelLocked = false;
@@ -1491,7 +1532,7 @@ public sealed class CanvasGame : IGameClass
     // ========== 存档系统 ==========
 
     private const string SaveFilePath = "user_files/save.json";
-    private const int SaveDataVersion = 2;
+    private const int SaveDataVersion = 3;
     private static readonly System.Text.Json.JsonSerializerOptions SaveJsonOptions = new()
     {
         WriteIndented = true,
@@ -1519,6 +1560,8 @@ public sealed class CanvasGame : IGameClass
         public int maxUnlockedLevel;
         // 所有已拥有武器的强化等级（key=武器 Id, value=等级）。自动遍历 ownedEquipment 填充，不再硬编码。
         public Dictionary<int, int> weaponEnhanceLevels = new();
+        // 所有已拥有武器的品阶（key=武器 Id, value=Grade，默认 0）。
+        public Dictionary<int, int> weaponGrades = new();
         // 装备位置：武器 id 数组（长度 5，null 表示空槽）。
         public int?[] equippedWeaponIds = new int?[5];
         // 已拥有武器 id 列表。
@@ -1552,6 +1595,7 @@ public sealed class CanvasGame : IGameClass
             levelLocked = levelLocked,
             maxUnlockedLevel = maxUnlockedLevel,
             weaponEnhanceLevels = ownedEquipment.ToDictionary(w => w.Id, w => w.EnhanceLevel),
+            weaponGrades = ownedEquipment.ToDictionary(w => w.Id, w => w.Grade),
             equippedWeaponIds = new int?[5],
             ownedWeaponIds = new HashSet<int>(),
             slotAmplifyLevels = new int[5],
@@ -1600,6 +1644,7 @@ public sealed class CanvasGame : IGameClass
         {
             w.EnhanceLevel = 0;
             w.EnhanceCost = EnhanceBaseCost;
+            w.Grade = 0;
         }
         // 恢复拥有的武器
         foreach (var id in data.ownedWeaponIds)
@@ -1614,6 +1659,10 @@ public sealed class CanvasGame : IGameClass
             {
                 w.EnhanceLevel = lv;
                 w.EnhanceCost = GetCostForLevel(lv);
+            }
+            if (data.weaponGrades.TryGetValue(w.Id, out var g))
+            {
+                w.Grade = g;
             }
         }
         // 清装备槽，避免残留旧数据。
@@ -1828,14 +1877,14 @@ public sealed class CanvasGame : IGameClass
     private static int GetEffectiveAttackBonus(Equipment weapon, int slotIndex)
     {
         var mult = 1f + AmplifyPerLevel * slotAmplifyLevels[slotIndex];
-        return (int)Math.Round(weapon.AttackBonus * (weapon.EnhanceLevel + 1) * mult, MidpointRounding.AwayFromZero);
+        return (int)Math.Round(weapon.AttackBonus * (weapon.EnhanceLevel + 1) * weapon.GradeMultiplier * mult, MidpointRounding.AwayFromZero);
     }
 
     /// <summary>某槽位武器在当前强化与增幅下的实际生命加成。</summary>
     private static int GetEffectiveMaxHpBonus(Equipment weapon, int slotIndex)
     {
         var mult = 1f + AmplifyPerLevel * slotAmplifyLevels[slotIndex];
-        return (int)Math.Round(weapon.MaxHpBonus * (weapon.EnhanceLevel + 1) * mult, MidpointRounding.AwayFromZero);
+        return (int)Math.Round(weapon.MaxHpBonus * (weapon.EnhanceLevel + 1) * weapon.GradeMultiplier * mult, MidpointRounding.AwayFromZero);
     }
 
     private static void RecalculatePlayerStats()
@@ -2438,6 +2487,35 @@ public sealed class CanvasGame : IGameClass
     /// <summary>强化面板：点击空白处关闭，点背包区域进入拖动/点击二选一。</summary>
     private static void HandleEnhancePressed(float x, float y, Canvas target, PointerEventArgs e)
     {
+        // Tab 切换（强化引导期间固定强化 Tab，不允许切）。
+        if (phase != Phase.EnhanceGuide)
+        {
+            const float tabY = 205f;
+            const float tabHitY = tabY - 40f;
+            const float tabGap = 80f;
+            float tabCenterX = DesignWidth / 2f;
+            float tabEnhanceCenter = tabCenterX - tabGap / 2f;
+            float tabGradeCenter = tabCenterX + tabGap / 2f;
+            if (y >= tabHitY && y <= tabY + 30f)
+            {
+                if (x >= tabEnhanceCenter - 40f && x <= tabEnhanceCenter + 40f)
+                {
+                    enhanceTab = 0;
+                    return;
+                }
+                if (x >= tabGradeCenter - 40f && x <= tabGradeCenter + 40f)
+                {
+                    enhanceTab = 1;
+                    enhanceMultiplierExpanded = false; // 切 Tab 时收起倍率菜单
+                    return;
+                }
+            }
+        }
+        else
+        {
+            enhanceTab = 0;
+        }
+
         // 背包区域：CapturePointer 进入拖动起点，小位移算"点击"。
         if (x >= EnhanceBackpackX && x <= EnhanceBackpackX + EnhanceBackpackWidth &&
             y >= EnhanceBackpackY && y <= EnhanceBackpackY + EnhanceBackpackHeight)
@@ -2470,20 +2548,27 @@ public sealed class CanvasGame : IGameClass
             }
         }
 
-        // 主按钮：点左半执行强化；点右半展开/收起菜单（仅允许展开时）。
+        // 主按钮：Tab=0 强化（左半执行、右半展开/收起倍率菜单）；Tab=1 升阶（单按钮，不分栏）。
         var hitMainBtn = x >= EnhanceConfirmX && x <= EnhanceConfirmX + EnhanceConfirmWidth &&
                          y >= EnhanceConfirmY && y <= EnhanceConfirmY + EnhanceConfirmHeight;
         if (hitMainBtn)
         {
-            if (CanShowBatchButtons && x >= EnhanceConfirmMidX)
+            if (enhanceTab == 0)
             {
-                enhanceMultiplierExpanded = !enhanceMultiplierExpanded;
+                if (CanShowBatchButtons && x >= EnhanceConfirmMidX)
+                {
+                    enhanceMultiplierExpanded = !enhanceMultiplierExpanded;
+                }
+                else
+                {
+                    var effectiveMult = CanShowBatchButtons ? enhanceSelectedMultiplier : 1;
+                    TryEnhance(effectiveMult);
+                    enhanceMultiplierExpanded = false;
+                }
             }
             else
             {
-                var effectiveMult = CanShowBatchButtons ? enhanceSelectedMultiplier : 1;
-                TryEnhance(effectiveMult);
-                enhanceMultiplierExpanded = false;
+                TryGradeUp(enhanceSelectedWeapon);
             }
             return;
         }
@@ -4441,13 +4526,109 @@ public sealed class CanvasGame : IGameClass
         target.StrokeRoundedRectangle(EnhancePanelX, EnhancePanelY, EnhancePanelWidth, EnhancePanelHeight, 30f);
 
         DrawText(target, "×", ProfileCloseCenterX, ProfileCloseCenterY, 54f, Muted);
-        DrawText(target, "强化", DesignWidth / 2f, 205f, 44f, Ink);
+
+        // 顶部 Tab：强化 / 升阶，点击切换。
+        const float tabY = 205f;
+        const float tabFont = 44f;
+        const float tabGap = 80f;
+        float tabCenterX = DesignWidth / 2f;
+        float tabEnhanceCenter = tabCenterX - tabGap / 2f;
+        float tabGradeCenter = tabCenterX + tabGap / 2f;
+        DrawText(target, "强化", tabEnhanceCenter, tabY, tabFont, enhanceTab == 0 ? Ink : Muted);
+        DrawText(target, "升阶", tabGradeCenter, tabY, tabFont, enhanceTab == 1 ? Ink : Muted);
 
         // 顶部右侧金币余额。
         target.DrawImage(GoldImage, 760f, 176f, 60f, 34f);
         DrawTextRight(target, FormatNumber(coinCount), 930f, 194f, 28f, Ink);
 
         var enhanceWeapon = EnhanceSelectedWeapon;
+
+        if (enhanceTab == 0)
+        {
+            DrawEnhanceTab(target, enhanceWeapon);
+        }
+        else
+        {
+            DrawGradeUpTab(target, enhanceWeapon);
+        }
+    }
+
+    /// <summary>Tab=1：升阶面板内容（品阶前后属性对比 / 碎片消耗 / 升阶按钮 / 背包）。</summary>
+    private static void DrawGradeUpTab(Canvas target, Equipment? w)
+    {
+        DrawGradeBox(target, EnhanceBeforeX, w);
+        target.DrawImage(
+            EnhanceArrowImage,
+            EnhanceArrowCenterX - EnhanceArrowWidth / 2f,
+            EnhanceArrowCenterY - EnhanceArrowHeight / 2f,
+            EnhanceArrowWidth,
+            EnhanceArrowHeight);
+        DrawGradeBox(target, EnhanceAfterX, w, next: true);
+
+        // 消耗碎片提示。
+        float costCenterY = EnhanceCostCenterY;
+        if (w == null)
+        {
+            DrawText(target, "消耗碎片 0", DesignWidth / 2f, costCenterY, 34f, Muted);
+        }
+        else
+        {
+            var cost = GetGradeUpCost(w.Grade);
+            var has = weaponShardCounts.TryGetValue(w.Id, out var n) ? n : 0;
+            var ok = has >= cost;
+            DrawText(target, $"消耗 {cost} 碎片", DesignWidth / 2f, costCenterY, 34f, ok ? InkPaint.Color : Color.FromArgb(255, 200, 80, 80));
+            DrawText(target, $"持有 {has}", DesignWidth / 2f, costCenterY + 40f, 26f, Muted);
+        }
+
+        // 升阶按钮（单按钮，无倍率）。
+        const float btnW = 280f;
+        const float btnH = 96f;
+        float btnX = (DesignWidth - btnW) / 2f;
+        float btnY = EnhanceConfirmY;
+        var canUp = CanGradeUp(w);
+        target.FillPaint = canUp ? InkPaint : new SolidPaint(Color.FromArgb(140, 140, 140, 140));
+        target.FillRoundedRectangle(btnX, btnY, btnW, btnH, 18f);
+        DrawText(target, "升阶", btnX + btnW / 2f, btnY + btnH / 2f + 2f, 38f, PaperPaint.Color);
+    }
+
+    /// <summary>升阶面板的武器品阶+属性框（复用强化面板的 before/after 框布局）。</summary>
+    private static void DrawGradeBox(Canvas target, float leftX, Equipment? w, bool next = false)
+    {
+        const float boxW = 260f;
+        const float boxH = 290f;
+        float boxX = leftX;
+        float boxY = EnhancePanelY + 140f;
+
+        target.FillPaint = new SolidPaint(Color.FromArgb(240, 255, 255, 255));
+        target.FillRoundedRectangle(boxX, boxY, boxW, boxH, 18f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(boxX, boxY, boxW, boxH, 18f);
+
+        if (w == null)
+        {
+            DrawText(target, "选择武器", boxX + boxW / 2f, boxY + boxH / 2f, 30f, Muted);
+            return;
+        }
+
+        float cx = boxX + boxW / 2f;
+        // 武器图标。
+        float iconW = boxW * 0.55f;
+        float iconH = iconW * w.SlotHeight / w.SlotWidth;
+        if (iconH > boxH * 0.36f) { iconH = boxH * 0.36f; iconW = iconH * w.SlotWidth / w.SlotHeight; }
+        DrawWeaponIcon(target, w, cx, boxY + 92f, iconW, iconH);
+
+        var g = next ? w.Grade + 1 : w.Grade;
+        var mult = (float)Math.Pow(1.1, g);
+        DrawText(target, w.Name, cx, boxY + 28f, 30f, Ink);
+        DrawText(target, $"{g} 阶", cx, boxY + 170f, 34f, next ? (Color.FromArgb(255, 220, 120, 40)) : Ink);
+        DrawText(target, $"攻击 +{w.AttackBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + 210f, 24f, Muted);
+        DrawText(target, $"血量 +{w.MaxHpBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + 242f, 24f, Muted);
+    }
+
+    /// <summary>Tab=0：原有强化面板内容（前后属性对比 / 金币消耗 / 主按钮 / 倍率）。</summary>
+    private static void DrawEnhanceTab(Canvas target, Equipment? enhanceWeapon)
+    {
         var enhanceLevel = enhanceWeapon?.EnhanceLevel ?? 0;
         DrawEnhanceBox(target, EnhanceBeforeX, enhanceWeapon, enhanceLevel);
         target.DrawImage(
