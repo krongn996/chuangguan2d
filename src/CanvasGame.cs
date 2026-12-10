@@ -4317,6 +4317,12 @@ public sealed class CanvasGame : IGameClass
         GetBackpackGridOrigin(out var gridX, out var gridY);
         var step = BackpackSlotSize + BackpackSlotGap;
 
+        // 武器碎片清单：只列 ownedEquipment 里拥有的武器（三选一都可能），按武器顺序取有碎片的。
+        var shardEntries = ownedEquipment
+            .Where(w => weaponShardCounts.TryGetValue(w.Id, out var n) && n > 0)
+            .Select(w => (Weapon: w, Count: weaponShardCounts[w.Id]))
+            .ToList();
+
         target.ClipRect(
             ProfileBackpackX + 2f,
             ProfileBackpackY + 2f,
@@ -4338,7 +4344,7 @@ public sealed class CanvasGame : IGameClass
             target.StrokeWidth = 3f;
             target.StrokeRoundedRectangle(slotX, slotY, BackpackSlotSize, BackpackSlotSize, 12f);
 
-            // 突破水晶放在背包第一个格子里。
+            // 突破水晶：背包第一个格子。
             if (i == 0 && crystalCount > 0)
             {
                 target.DrawImage(CrystalImage, slotX + 15f, slotY + 30f, 80f, 48f);
@@ -4349,6 +4355,23 @@ public sealed class CanvasGame : IGameClass
                     slotY + BackpackSlotSize - 18f,
                     24f,
                     Ink);
+            }
+            // 武器碎片：水晶之后依次填入（剑/杖/枪，按 ownedEquipment 里的顺序）。
+            else if (i - 1 >= 0 && i - 1 < shardEntries.Count)
+            {
+                var (weapon, count) = shardEntries[i - 1];
+                // 碎片图等比放入格子，居中。
+                float iconSize = BackpackSlotSize * 0.82f;
+                var shardIcon = weapon.ShardIcon;
+                // 用 DrawImage 时保持正方形，拼图块本身就是正方形。
+                target.DrawImage(shardIcon,
+                    slotX + (BackpackSlotSize - iconSize) / 2f,
+                    slotY + (BackpackSlotSize - iconSize) / 2f,
+                    iconSize, iconSize);
+                DrawTextRight(target, "×" + count,
+                    slotX + BackpackSlotSize - 12f,
+                    slotY + BackpackSlotSize - 18f,
+                    24f, Ink);
             }
         }
         // 显式恢复整屏裁剪，避免影响后续滚动条与提示文字。
@@ -4452,13 +4475,6 @@ public sealed class CanvasGame : IGameClass
             DrawWeaponIcon(target, weapon, slotX + EnhanceSlotSize / 2f, slotY + EnhanceSlotSize / 2f, iconW, iconH);
             DrawTextRight(target, "Lv." + weapon.EnhanceLevel,
                 slotX + EnhanceSlotSize - 10f, slotY + EnhanceSlotSize - 16f, 24f, Ink);
-            // 已拥有的该武器碎片数量（从 1-7 起每关随机掉落）。
-            if (weaponShardCounts.TryGetValue(weapon.Id, out var shards) && shards > 0)
-            {
-                target.DrawImage(weapon.ShardIcon,
-                    slotX + 8f, slotY + 8f, 30f, 30f);
-                DrawText(target, "×" + shards, slotX + 46f, slotY + 23f, 20f, Ink);
-            }
         }
 
         DrawText(target, phase == Phase.EnhanceGuide
