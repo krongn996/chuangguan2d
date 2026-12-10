@@ -64,6 +64,8 @@ public sealed class CanvasGame : IGameClass
         public string Description { get; init; } = "";
         // 装备栏与详情里使用的图标和显示尺寸；SlotAngle 为装备栏中的默认旋转角度。
         public GameCore.ResourceType.Image Icon { get; init; }
+        // 碎片图标（piece 拼图块 + 武器缩略图合成）。
+        public GameCore.ResourceType.Image ShardIcon { get; init; } = null!;
         public float SlotAngle { get; init; }
         public float SlotWidth { get; init; } = 210f;
         public float SlotHeight { get; init; } = 77f;
@@ -156,6 +158,9 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image MagicBoltImage = new("image/pic/equip/effect/mfd.png");
     private static readonly GameCore.ResourceType.Image PistolImage = new("image/pic/equip/weapon/gun.png");
     private static readonly GameCore.ResourceType.Image PistolBulletImage = new("image/pic/equip/effect/bullet.png");
+    private static readonly GameCore.ResourceType.Image SwordShardImage = new("image/pic/equip/shard/xsj_shard.png");
+    private static readonly GameCore.ResourceType.Image WandShardImage = new("image/pic/equip/shard/mfz_shard.png");
+    private static readonly GameCore.ResourceType.Image PistolShardImage = new("image/pic/equip/shard/gun_shard.png");
     private static readonly GameCore.ResourceType.Image GoldImage = new("image/pic/common/gold.png");
     private static readonly GameCore.ResourceType.Image GearIcon = new("image/pic/common/gear.png");
     private static readonly GameCore.ResourceType.Image HomeIcon = new("image/pic/common/home.png");
@@ -185,6 +190,7 @@ public sealed class CanvasGame : IGameClass
         Effect = "先从装备位旋转移到主角身上，再撞向怪物",
         Description = "新手冒险者随身携带的小剑。",
         Icon = SwordImage,
+        ShardIcon = SwordShardImage,
         SlotAngle = 60f,
         SlotWidth = 210f,
         SlotHeight = 77f,
@@ -201,6 +207,7 @@ public sealed class CanvasGame : IGameClass
         Effect = "在装备栏里转一圈并放大100%，然后释放魔法弹，攻击所有怪物",
         Description = "奇怪少女送的神秘武器，意外的趁手",
         Icon = WandImage,
+        ShardIcon = WandShardImage,
         SlotAngle = 0f,
         SlotWidth = 150f,
         SlotHeight = 180f,
@@ -217,6 +224,7 @@ public sealed class CanvasGame : IGameClass
         Effect = "武器移到主角身上，对着单体连续发三枚子弹",
         Description = "真是个奇怪的地方，这里怎么会有这东西",
         Icon = PistolImage,
+        ShardIcon = PistolShardImage,
         SlotAngle = -15f,
         SlotWidth = 240f,
         SlotHeight = 150f,
@@ -613,6 +621,8 @@ public sealed class CanvasGame : IGameClass
     private static long rewardCoins;
     private static long coinCount;
     private static int diamondCount;
+    // 武器碎片收集：key = 武器 Id，value = 已收集碎片数。
+    private static readonly Dictionary<int, int> weaponShardCounts = new();
     private static int crystalCount;
     private static bool enhanceGuideDone;
     private static bool levelLocked;
@@ -1076,6 +1086,7 @@ public sealed class CanvasGame : IGameClass
     /// <summary>
     /// 关卡首次被清空时结算：解锁下一关（上锁后也允许点右箭头前进），
     /// 尾号为 5 或 0 的关卡首次通关额外获得 1 个增幅水晶，重复刷不再获得。
+    /// 第 1 章 1-7 起，每次通关随机掉落 1 个武器碎片（三选一）。
     /// </summary>
     private static void OnLevelCleared()
     {
@@ -1084,6 +1095,12 @@ public sealed class CanvasGame : IGameClass
 
         // 记录通关 + 检查皮肤解锁条件。
         TryRecordLevelClear(chapter, levelIndex);
+
+        // 第 1 章 1-7 起，每次通关随机掉落 1 个碎片（三选一）。
+        if (chapter == 1 && levelIndex >= 6)
+        {
+            TryDropRandomShard();
+        }
 
         if (firstClearedLevels.Contains(levelIndex))
         {
@@ -1101,6 +1118,22 @@ public sealed class CanvasGame : IGameClass
         }
         TrySave();
     }
+
+    /// <summary>三选一：剑/杖/手枪，随机给 +1 碎片。</summary>
+    private static void TryDropRandomShard()
+    {
+        var pool = new[] { NoviceSword, MagicWand, Pistol };
+        var pick = pool[CoinRandom.Next(pool.Length)];
+        weaponShardCounts[pick.Id] = weaponShardCounts.TryGetValue(pick.Id, out var c) ? c + 1 : 1;
+
+        // 飘字：右上角 +1 [武器名] 碎片（复用 coinGainShownMs 的显示节奏）。
+        shardDropWeapon = pick;
+        shardDropShownMs = Environment.TickCount64;
+        TrySave();
+    }
+
+    private static Equipment? shardDropWeapon;
+    private static long shardDropShownMs;
 
     private static void UpdatePhase(long nowMs)
     {
@@ -1374,6 +1407,7 @@ public sealed class CanvasGame : IGameClass
         coinCount = 0;
         diamondCount = 0;
         crystalCount = 0;
+        weaponShardCounts.Clear();
         NoviceSword.EnhanceLevel = 0;
         NoviceSword.EnhanceCost = EnhanceBaseCost;
         MagicWand.EnhanceLevel = 0;
@@ -1471,6 +1505,8 @@ public sealed class CanvasGame : IGameClass
         public bool skipChestAnimation;
         public int soundVolume = 80;
         public int sfxVolume = 80;
+        // 武器碎片收集：key=武器 Id，value=已收集碎片数。
+        public Dictionary<int, int> weaponShardCounts = new();
     }
 
     private static SaveData CaptureSaveData()
@@ -1500,6 +1536,7 @@ public sealed class CanvasGame : IGameClass
             skipChestAnimation = skipChestAnimation,
             soundVolume = soundVolume,
             sfxVolume = sfxVolume,
+            weaponShardCounts = new Dictionary<int, int>(weaponShardCounts),
         };
         for (var i = 0; i < equippedSlots.Length; i++)
         {
@@ -1574,6 +1611,13 @@ public sealed class CanvasGame : IGameClass
         skipChestAnimation = data.skipChestAnimation;
         soundVolume = Math.Clamp(data.soundVolume, 0, 100);
         sfxVolume = Math.Clamp(data.sfxVolume, 0, 100);
+        // 碎片恢复
+        weaponShardCounts.Clear();
+        if (data.weaponShardCounts != null)
+        {
+            foreach (var kv in data.weaponShardCounts)
+                weaponShardCounts[kv.Key] = kv.Value;
+        }
     }
 
     private static Equipment? WeaponById(int id)
@@ -2743,6 +2787,7 @@ public sealed class CanvasGame : IGameClass
         DrawBottomButtons(target);
         DrawCoinGain(target, nowMs);
         DrawAmplifyGain(target, nowMs);
+        DrawShardGain(target, nowMs);
         DrawDamageNumbers(target, nowMs);
 
         if (phase == Phase.IntroGuide)
@@ -3842,6 +3887,36 @@ public sealed class CanvasGame : IGameClass
             CoinCounterIconX + 56f,
             y,
             38f,
+            Color.FromArgb((int)(255f * alpha), 26, 26, 26));
+    }
+
+    private static void DrawShardGain(Canvas target, long nowMs)
+    {
+        if (shardDropWeapon == null)
+        {
+            return;
+        }
+
+        var elapsed = nowMs - shardDropShownMs;
+        if (elapsed < 0 || elapsed > CoinGainDurationMs)
+        {
+            shardDropWeapon = null;
+            return;
+        }
+
+        var t = elapsed / (float)CoinGainDurationMs;
+        var alpha = 1f - t;
+        var y = CoinCounterIconY + CoinCounterIconHeight + 108f - 34f * t;
+        target.SaveState();
+        target.Alpha = alpha;
+        target.DrawImage(shardDropWeapon.ShardIcon, CoinCounterIconX, y - 22f, 48f, 38f);
+        target.RestoreState();
+        DrawText(
+            target,
+            "+1 " + shardDropWeapon.Name + "碎片",
+            CoinCounterIconX + 60f,
+            y,
+            32f,
             Color.FromArgb((int)(255f * alpha), 26, 26, 26));
     }
 
