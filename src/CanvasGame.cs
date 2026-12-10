@@ -4834,8 +4834,8 @@ public sealed class CanvasGame : IGameClass
             DrawWeaponIcon(target, weapon, centerX, EnhanceBoxY + 170f, width, height);
             // 强化面板 Box 也要乘 GradeMultiplier，与升阶面板 DrawGradeBox 对齐。
             float mult = weapon.GradeMultiplier;
-            DrawText(target, $"攻击 +{weapon.AttackBonus * level * mult:0}", centerX, EnhanceBoxY + EnhanceBoxHeight + 40f, 30f, Ink);
-            DrawText(target, $"生命 +{weapon.MaxHpBonus * level * mult:0}", centerX, EnhanceBoxY + EnhanceBoxHeight + 84f, 30f, Ink);
+            DrawText(target, $"攻击 +{weapon.AttackBonus * (level + 1) * mult:0}", centerX, EnhanceBoxY + EnhanceBoxHeight + 40f, 30f, Ink);
+            DrawText(target, $"生命 +{weapon.MaxHpBonus * (level + 1) * mult:0}", centerX, EnhanceBoxY + EnhanceBoxHeight + 84f, 30f, Ink);
         }
         else
         {
