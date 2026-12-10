@@ -4664,19 +4664,18 @@ public sealed class CanvasGame : IGameClass
         }
 
         float cx = boxX + boxW / 2f;
-        // 武器图标：与 DrawEnhanceBox 完全同尺寸。
+        // 品阶标签：与 DrawEnhanceBox 的 "Lv.X" 完全同位（boxY+38f，28f Muted）。
+        int g = next ? w.Grade + 1 : w.Grade;
+        DrawText(target, $"{g} 阶", cx, boxY + 38f, 28f, Muted);
+        // 武器图标：与 DrawEnhanceBox 同尺寸、同位置（width=200f, centerY=boxY+170f）。
         float width = 200f;
         float height = width * w.SlotHeight / w.SlotWidth;
         if (height > boxH - 120f) { height = boxH - 120f; width = height * w.SlotWidth / w.SlotHeight; }
         DrawWeaponIcon(target, w, cx, boxY + 170f, width, height);
-
-        int g = next ? w.Grade + 1 : w.Grade;
+        // 攻击/生命：与 DrawEnhanceBox 同款框外底部（boxH+40f / +84f, 30f Ink）。
         float mult = (float)Math.Pow(1.1, g);
-
-        DrawText(target, w.Name, cx, boxY + 36f, 28f, Muted);
-        DrawText(target, $"{g} 阶", cx, boxY + 74f, 34f, Ink);
-        DrawText(target, $"攻击 +{w.AttackBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + boxH - 62f, 26f, Ink);
-        DrawText(target, $"生命 +{w.MaxHpBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + boxH - 28f, 26f, Ink);
+        DrawText(target, $"攻击 +{w.AttackBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + boxH + 40f, 30f, Ink);
+        DrawText(target, $"生命 +{w.MaxHpBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + boxH + 84f, 30f, Ink);
     }
 
     /// <summary>Tab=0：原有强化面板内容（前后属性对比 / 金币消耗 / 主按钮 / 倍率）。</summary>
