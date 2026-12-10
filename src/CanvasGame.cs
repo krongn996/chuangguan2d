@@ -191,9 +191,10 @@ public sealed class CanvasGame : IGameClass
         Description = "新手冒险者随身携带的小剑。",
         Icon = SwordImage,
         ShardIcon = SwordShardImage,
-        SlotAngle = 60f,
-        SlotWidth = 210f,
-        SlotHeight = 77f,
+        // 用户旋转后剑图为竖斜方向，比例≈440:592≈0.74，槽位也跟着调比例。
+        SlotAngle = 0f,
+        SlotWidth = 120f,
+        SlotHeight = 160f,
     };
 
     private static readonly Equipment MagicWand = new()
@@ -533,9 +534,9 @@ public sealed class CanvasGame : IGameClass
     private const long DamageNumberDurationMs = 800;
     private const float DamageNumberRise = 110f;
     // Canvas 旋转使用角度制：顺时针 60 度。
-    private const float SwordBaseAngle = 60f;
-    private const float SwordSlotWidth = 210f;
-    private const float SwordSlotHeight = 77f;
+    private const float SwordBaseAngle = 0f;
+    private const float SwordSlotWidth = 120f;
+    private const float SwordSlotHeight = 160f;
     private const long LevelClearDelayMs = 700;
     private const long ChestDropDurationMs = 600;
     private const float ChestDropDistance = 260f;
@@ -3640,8 +3641,9 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
-        var swordWidth = RewardWidth * scale;
-        var swordHeight = RewardHeight * scale;
+        // 剑奖励弹窗：新剑图为竖斜方向，单独给竖版尺寸。
+        var swordWidth = 260f * scale;
+        var swordHeight = 350f * scale;
         target.SaveState();
         target.Translate(centerX, centerY);
         target.RotateDegrees(SwordBaseAngle);
