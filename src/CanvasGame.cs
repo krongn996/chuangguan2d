@@ -151,11 +151,11 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image GrassImage = new("image/pic/common/zc.png");
     private static readonly GameCore.ResourceType.Image StoneImage = new("image/pic/common/st.png");
     private static readonly GameCore.ResourceType.Image ChestImage = new("image/pic/common/bx.png");
-    private static readonly GameCore.ResourceType.Image SwordImage = new("image/pic/equip/xsj.png");
-    private static readonly GameCore.ResourceType.Image WandImage = new("image/pic/equip/mfz.png");
-    private static readonly GameCore.ResourceType.Image MagicBoltImage = new("image/pic/equip/mfd.png");
-    private static readonly GameCore.ResourceType.Image PistolImage = new("image/pic/equip/gun.png");
-    private static readonly GameCore.ResourceType.Image PistolBulletImage = new("image/pic/equip/bullet.png");
+    private static readonly GameCore.ResourceType.Image SwordImage = new("image/pic/equip/weapon/xsj.png");
+    private static readonly GameCore.ResourceType.Image WandImage = new("image/pic/equip/weapon/mfz.png");
+    private static readonly GameCore.ResourceType.Image MagicBoltImage = new("image/pic/equip/effect/mfd.png");
+    private static readonly GameCore.ResourceType.Image PistolImage = new("image/pic/equip/weapon/gun.png");
+    private static readonly GameCore.ResourceType.Image PistolBulletImage = new("image/pic/equip/effect/bullet.png");
     private static readonly GameCore.ResourceType.Image GoldImage = new("image/pic/common/gold.png");
     private static readonly GameCore.ResourceType.Image GearIcon = new("image/pic/common/gear.png");
     private static readonly GameCore.ResourceType.Image HomeIcon = new("image/pic/common/home.png");

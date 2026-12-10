@@ -1,0 +1,61 @@
+{
+  "Version": 1,
+  "playerImageIndex": 4,
+  "unlockedAvatarIds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "clearedLevelFlags": [
+    0,
+    1,
+    2,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108
+  ],
+  "chapter": 1,
+  "levelIndex": 8,
+  "coinCount": 240767,
+  "diamondCount": 0,
+  "crystalCount": 1,
+  "playerAttack": 2633,
+  "playerMaxHp": 13165,
+  "playerHp": 4845,
+  "enhanceGuideDone": true,
+  "levelLocked": true,
+  "maxUnlockedLevel": 9,
+  "noviceSwordLevel": 72,
+  "magicWandLevel": 92,
+  "equippedWeaponIds": [
+    10002,
+    10003,
+    10001,
+    null,
+    null
+  ],
+  "ownedWeaponIds": [
+    10001,
+    10002,
+    10003
+  ],
+  "slotAmplifyLevels": [
+    1,
+    0,
+    0,
+    0,
+    0
+  ],
+  "amplifyCrystalCount": 0,
+  "skipChestAnimation": true,
+  "soundVolume": 80,
+  "sfxVolume": 80
+}
