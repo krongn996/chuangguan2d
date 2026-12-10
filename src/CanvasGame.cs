@@ -4559,9 +4559,9 @@ public sealed class CanvasGame : IGameClass
                 (MonsterCenterY - PlayerCenterY) * strength);
         }
 
-        if (attackWeapon == MagicWand)
+        if (attackWeapon == MagicWand || attackWeapon == Pistol)
         {
-            // 魔法杖在装备位施法，主角保持原地。
+            // 远程武器在原地施法/射击，主角保持不动。
             return default;
         }
 
