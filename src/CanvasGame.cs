@@ -191,10 +191,10 @@ public sealed class CanvasGame : IGameClass
         Description = "新手冒险者随身携带的小剑。",
         Icon = SwordImage,
         ShardIcon = SwordShardImage,
-        // 用户旋转后剑图为竖斜方向，比例≈440:592≈0.74，槽位也跟着调比例。
+        // 用户旋转后剑图为竖斜方向（裁剪后约 314x513，ratio≈0.612），槽位按等比放大到 120px 宽 → 高≈196。
         SlotAngle = 0f,
         SlotWidth = 120f,
-        SlotHeight = 160f,
+        SlotHeight = 196f,
     };
 
     private static readonly Equipment MagicWand = new()
@@ -534,9 +534,10 @@ public sealed class CanvasGame : IGameClass
     private const long DamageNumberDurationMs = 800;
     private const float DamageNumberRise = 110f;
     // Canvas 旋转使用角度制：顺时针 60 度。
-    private const float SwordBaseAngle = 0f;
+    // 竖斜剑默认头朝右上约 45°（剑图本身已旋转过）。
+    private const float SwordBaseAngle = 45f;
     private const float SwordSlotWidth = 120f;
-    private const float SwordSlotHeight = 160f;
+    private const float SwordSlotHeight = 196f;
     private const long LevelClearDelayMs = 700;
     private const long ChestDropDurationMs = 600;
     private const float ChestDropDistance = 260f;
@@ -3399,14 +3400,15 @@ public sealed class CanvasGame : IGameClass
         var targetPoint = new PointF(attackTarget!.CenterX, MonsterCenterY);
         PointF position;
         float angle;
+        // 武器槽位的默认角度即剑在槽位里展示的角度，动画从这里开始旋转。
+        var baseAngle = weapon.SlotAngle;
 
         if (progress < SwordFirstEndProgress)
         {
             var t = progress / SwordFirstEndProgress;
             position = Lerp(slot, player, SmoothStep(t));
             var direction = ToDegrees(MathF.Atan2(player.Y - slot.Y, player.X - slot.X)) + 180f;
-            // 第一段连续旋转两整圈（720 度），结束时与飞行方向对齐。
-            angle = SwordBaseAngle + (direction + 720f - SwordBaseAngle) * t;
+            angle = baseAngle + (direction + 720f - baseAngle) * t;
         }
         else if (progress < SwordImpactProgress)
         {
@@ -3422,7 +3424,13 @@ public sealed class CanvasGame : IGameClass
                 0f,
                 1f);
             position = Lerp(targetPoint, slot, SmoothStep(t));
+            // 回到槽位时角度对齐槽位默认角度（不是 SwordBaseAngle 常量）。
             angle = ToDegrees(MathF.Atan2(slot.Y - targetPoint.Y, slot.X - targetPoint.X)) + 180f;
+            // 最后 25% 时间平滑旋回 baseAngle，使回槽动作自然对接。
+            var backT = Math.Clamp((progress - (SwordImpactProgress + (SwordReturnEndProgress - SwordImpactProgress) * 0.75f)) /
+                                   ((SwordReturnEndProgress - SwordImpactProgress) * 0.25f), 0f, 1f);
+            if (backT > 0f)
+                angle = angle + (baseAngle - angle) * backT;
         }
 
         target.SaveState();
@@ -4444,6 +4452,13 @@ public sealed class CanvasGame : IGameClass
             DrawWeaponIcon(target, weapon, slotX + EnhanceSlotSize / 2f, slotY + EnhanceSlotSize / 2f, iconW, iconH);
             DrawTextRight(target, "Lv." + weapon.EnhanceLevel,
                 slotX + EnhanceSlotSize - 10f, slotY + EnhanceSlotSize - 16f, 24f, Ink);
+            // 已拥有的该武器碎片数量（从 1-7 起每关随机掉落）。
+            if (weaponShardCounts.TryGetValue(weapon.Id, out var shards) && shards > 0)
+            {
+                target.DrawImage(weapon.ShardIcon,
+                    slotX + 8f, slotY + 8f, 30f, 30f);
+                DrawText(target, "×" + shards, slotX + 46f, slotY + 23f, 20f, Ink);
+            }
         }
 
         DrawText(target, phase == Phase.EnhanceGuide
