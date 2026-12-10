@@ -48,6 +48,7 @@ public sealed class CanvasGame : IGameClass
         NoviceSword,
         Coins,
         Crystal,
+        Pistol,
     }
 
     /// <summary>装备参数：编号、标签、属性、技能、特效、简介，后续装备沿用同一结构。</summary>
@@ -143,7 +144,7 @@ public sealed class CanvasGame : IGameClass
         new() { Id = 1, DisplayName = "形象2", Image = PlayerImage002, UnlockType = 0 },
         new() { Id = 2, DisplayName = "形象3", Image = PlayerImage003, UnlockType = 0 },
         new() { Id = 3, DisplayName = "形象4", Image = PlayerImage004, UnlockType = 0 },
-        new() { Id = 4, DisplayName = "魔法少女", Image = MagicGirlImage, UnlockType = 1, UnlockArg = 108 },
+        new() { Id = 4, DisplayName = "魔法少女", Image = MagicGirlImage, UnlockType = 1, UnlockArg = 105 },
     };
     // 兼容旧引用：PlayerImages 等价于 AvatarList.Select(a => a.Image)。
     private static readonly GameCore.ResourceType.Image[] PlayerImages = AvatarList.Select(a => a.Image).ToArray();
@@ -153,6 +154,8 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image SwordImage = new("image/pic/equip/xsj.png");
     private static readonly GameCore.ResourceType.Image WandImage = new("image/pic/equip/mfz.png");
     private static readonly GameCore.ResourceType.Image MagicBoltImage = new("image/pic/equip/mfd.png");
+    private static readonly GameCore.ResourceType.Image PistolImage = new("image/pic/equip/gun.png");
+    private static readonly GameCore.ResourceType.Image PistolBulletImage = new("image/pic/equip/bullet.png");
     private static readonly GameCore.ResourceType.Image GoldImage = new("image/pic/common/gold.png");
     private static readonly GameCore.ResourceType.Image GearIcon = new("image/pic/common/gear.png");
     private static readonly GameCore.ResourceType.Image HomeIcon = new("image/pic/common/home.png");
@@ -201,6 +204,22 @@ public sealed class CanvasGame : IGameClass
         SlotAngle = 0f,
         SlotWidth = 150f,
         SlotHeight = 180f,
+    };
+
+    private static readonly Equipment Pistol = new()
+    {
+        Id = 10003,
+        Name = "制式手枪",
+        Tags = new[] { EquipTag.Single },
+        AttackBonus = 10,
+        MaxHpBonus = 50,
+        Skill = "对单体释放3发攻击力40%伤害的子弹",
+        Effect = "武器移到主角身上，对着单体连续发三枚子弹",
+        Description = "真是个奇怪的地方，这里怎么会有这东西",
+        Icon = PistolImage,
+        SlotAngle = -15f,
+        SlotWidth = 240f,
+        SlotHeight = 150f,
     };
 
     // 背景装饰只放在左右边缘，避免与怪物、装备位、底部图标重叠。
@@ -430,7 +449,7 @@ public sealed class CanvasGame : IGameClass
     private const float SettingsPanelX = 220f;
     private const float SettingsPanelY = 720f;
     private const float SettingsPanelWidth = 640f;
-    private const float SettingsPanelHeight = 380f;
+    private const float SettingsPanelHeight = 560f;
     private const float SettingsCheckboxX = SettingsPanelX + 90f;
     private const float SettingsCheckboxY = SettingsPanelY + 160f;
     private const float SettingsCheckboxSize = 52f;
@@ -493,6 +512,13 @@ public sealed class CanvasGame : IGameClass
     private const float WandFireProgress = WandFireAtMs / WandAttackDurationMs;
     private const float WandBoltEndProgress = WandBoltEndAtMs / WandAttackDurationMs;
     private const float WandBoltSize = 84f;
+    private const long PistolAttackDurationMs = 820;
+    // 3 发子弹的发射时刻（相对开始的 ms），命中时机用最后一发为准。
+    private const float PistolFire1AtMs = 220f;
+    private const float PistolFire2AtMs = 430f;
+    private const float PistolFire3AtMs = 640f;
+    private const float PistolFireProgress = PistolFire3AtMs / PistolAttackDurationMs;
+    private const float PistolBulletSize = 50f;
     private const long AutoAttackDelayMs = 300;
     private const long HitShakeDurationMs = 260;
     // 扣血飘字：在受击位置向上飘并淡出。
@@ -636,6 +662,9 @@ public sealed class CanvasGame : IGameClass
     private static bool settingsOpen;
     // 设置项：跳过宝箱动画，直接展示奖励入包。
     private static bool skipChestAnimation;
+    // 设置项：音量 0-100（整数）。
+    private static int soundVolume = 80;
+    private static int sfxVolume = 80;
     private static long coinGainAmount;
     private static long coinGainShownMs;
     // 获得增幅水晶时右上角短暂提示的数值与时间。
@@ -669,7 +698,9 @@ public sealed class CanvasGame : IGameClass
                 return 0.5f;
             }
 
-            return attackWeapon == MagicWand ? WandFireProgress : SwordImpactProgress;
+            return attackWeapon == MagicWand ? WandFireProgress
+                 : attackWeapon == Pistol ? PistolFireProgress
+                 : SwordImpactProgress;
         }
     }
 
@@ -938,6 +969,40 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
+        if (attackWeapon == Pistol)
+        {
+            // 手枪：对单体连射 3 发，每发 40% 攻击力伤害（合计 120%）。
+            // 算一次攻击，只受到一次反击（怪物 100% 攻击力）。
+            var totalDamage = Math.Max(3, (int)Math.Round(playerAttack * 1.2f));
+            attackTarget.Hp = Math.Max(0, attackTarget.Hp - totalDamage);
+            hitMonster = attackTarget;
+            hitShakeStartedMs = nowMs;
+
+            if (!attackTarget.IsAlive)
+            {
+                AwardMonsterKillCoins(GetMonsterKillCoinReward());
+                if (attackTarget == markedTarget) markedTarget = null;
+            }
+
+            playerHp = Math.Max(0, playerHp - attackTarget.Attack);
+
+            damageNumbers.Add(new DamageNumber
+            {
+                Value = totalDamage,
+                X = attackTarget.CenterX,
+                Y = MonsterCenterY - MonsterHeight / 2f + 40f,
+                StartMs = nowMs,
+            });
+            damageNumbers.Add(new DamageNumber
+            {
+                Value = attackTarget.Attack,
+                X = PlayerCenterX + 90f,
+                Y = PlayerImageY + 120f,
+                StartMs = nowMs,
+            });
+            return;
+        }
+
         attackTarget.Hp = Math.Max(0, attackTarget.Hp - playerAttack);
         hitMonster = attackTarget;
         hitShakeStartedMs = nowMs;
@@ -1084,11 +1149,17 @@ public sealed class CanvasGame : IGameClass
             if (chapter == 1)
             {
                 // 初始之地每关掉落金币宝箱：1-1 为 300，之后每关多 100。
-                BeginChestReward(
-                    RewardKind.Coins,
-                    ChapterOneBaseCoinReward + ChapterOneCoinStep * levelIndex,
-                    true,
-                    nowMs);
+                // 1-6 额外掉落制式手枪（首次通关）。
+                var levelCoins = ChapterOneBaseCoinReward + ChapterOneCoinStep * levelIndex;
+                if (levelIndex == 5 && !ownedEquipment.Contains(Pistol))
+                {
+                    // 1-6 给手枪 + 金币；金币通过 rewardCoins 参数携带。
+                    BeginChestReward(RewardKind.Pistol, levelCoins, true, nowMs);
+                }
+                else
+                {
+                    BeginChestReward(RewardKind.Coins, levelCoins, true, nowMs);
+                }
             }
             else if (levelIndex >= TutorialLevelCount - 1)
             {
@@ -1140,6 +1211,10 @@ public sealed class CanvasGame : IGameClass
             if (rewardKind == RewardKind.NoviceSword)
             {
                 AcquireNoviceSword();
+            }
+            else if (rewardKind == RewardKind.Pistol)
+            {
+                AcquirePistol();
             }
             else if (rewardKind == RewardKind.Crystal)
             {
@@ -1384,6 +1459,9 @@ public sealed class CanvasGame : IGameClass
         // 增幅水晶点数（每个槽位的增幅等级，长度 5）。
         public int[] slotAmplifyLevels = new int[5];
         public int amplifyCrystalCount;
+        public bool skipChestAnimation;
+        public int soundVolume = 80;
+        public int sfxVolume = 80;
     }
 
     private static SaveData CaptureSaveData()
@@ -1410,6 +1488,9 @@ public sealed class CanvasGame : IGameClass
             ownedWeaponIds = new HashSet<int>(),
             slotAmplifyLevels = new int[5],
             amplifyCrystalCount = amplifyCrystalCount,
+            skipChestAnimation = skipChestAnimation,
+            soundVolume = soundVolume,
+            sfxVolume = sfxVolume,
         };
         for (var i = 0; i < equippedSlots.Length; i++)
         {
@@ -1481,12 +1562,16 @@ public sealed class CanvasGame : IGameClass
             }
         }
         amplifyCrystalCount = data.amplifyCrystalCount;
+        skipChestAnimation = data.skipChestAnimation;
+        soundVolume = Math.Clamp(data.soundVolume, 0, 100);
+        sfxVolume = Math.Clamp(data.sfxVolume, 0, 100);
     }
 
     private static Equipment? WeaponById(int id)
     {
         if (NoviceSword.Id == id) return NoviceSword;
         if (MagicWand.Id == id) return MagicWand;
+        if (Pistol.Id == id) return Pistol;
         return null;
     }
 
@@ -1546,6 +1631,53 @@ public sealed class CanvasGame : IGameClass
         {
             EquipWeaponToFirstEmptySlot(NoviceSword);
         }
+    }
+
+    private static void AcquirePistol()
+    {
+        if (!ownedEquipment.Contains(Pistol))
+        {
+            ownedEquipment.Add(Pistol);
+        }
+
+        // 装备位排列：法杖(1) 剑(2) 手枪(3) 空 空
+        // 如果法杖和剑已装备，直接装到槽位 2（0 基索引第3个）。
+        // 否则尽量放到第3位（槽位索引 2）。
+        if (!ownedEquipment.Contains(MagicWand))
+        {
+            // 还没有法杖，先不管顺序，放第一个空槽。
+            EquipWeaponToFirstEmptySlot(Pistol);
+        }
+        else
+        {
+            // 法杖已有。确保槽位 0=法杖, 槽位 1=剑, 槽位 2=手枪
+            EnsureSlot(0, MagicWand);
+            EnsureSlot(1, NoviceSword);
+            EnsureSlot(2, Pistol);
+        }
+        TrySave();
+    }
+
+    /// <summary>将指定武器放到指定槽位；若已有其他武器在该槽，先移走它；目标武器若在其他槽则先移除原位置。</summary>
+    private static void EnsureSlot(int slot, Equipment weapon)
+    {
+        // 先确保 weapon 不在其他槽
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            if (equippedSlots[i] == weapon && i != slot)
+            {
+                equippedSlots[i] = null;
+            }
+        }
+        equippedSlots[slot] = weapon;
+        var oldMaxHp = playerMaxHp;
+        RecalculatePlayerStats();
+        if (playerMaxHp > oldMaxHp)
+        {
+            playerHp += playerMaxHp - oldMaxHp;
+        }
+        usedThisCycle.Clear();
+        weaponCursor = 0;
     }
 
     /// <summary>把武器装备到指定槽位；若该武器已在其他槽位，先从原槽位移除。</summary>
@@ -1826,6 +1958,24 @@ public sealed class CanvasGame : IGameClass
             if (IsInsideBottomButton(x, y, 0))
             {
                 OpenEnhance();
+                return;
+            }
+
+            if (IsInsideBottomButton(x, y, 1))
+            {
+                if (!IsButtonLocked(1))
+                {
+                    // 家园界面暂未实现，只弹提示。后续可接 OpenHome。
+                }
+                return;
+            }
+
+            if (IsInsideBottomButton(x, y, 2))
+            {
+                if (!IsButtonLocked(2))
+                {
+                    // 地图界面暂未实现，只弹提示。后续可接 OpenMap。
+                }
                 return;
             }
 
@@ -2163,6 +2313,7 @@ public sealed class CanvasGame : IGameClass
             y < SettingsPanelY || y > SettingsPanelY + SettingsPanelHeight)
         {
             settingsOpen = false;
+            TrySave();
             return;
         }
 
@@ -2171,6 +2322,28 @@ public sealed class CanvasGame : IGameClass
             y >= SettingsCheckboxY - 26f && y <= SettingsCheckboxY + SettingsCheckboxSize + 26f)
         {
             skipChestAnimation = !skipChestAnimation;
+            TrySave();
+            return;
+        }
+
+        // 音量滑块：点击/拖拽定位。
+        var sLeft = SettingsPanelX + 90f;
+        var sRight = SettingsPanelX + SettingsPanelWidth - 90f;
+        var slider1Y = SettingsCheckboxY + 190f;
+        var slider2Y = SettingsCheckboxY + 310f;
+        var sliderHitH = 60f;
+
+        if (y >= slider1Y - sliderHitH / 2f && y <= slider1Y + sliderHitH / 2f && x >= sLeft - 20f && x <= sRight + 20f)
+        {
+            soundVolume = Math.Clamp((int)Math.Round((x - sLeft) / (sRight - sLeft) * 100f), 0, 100);
+            TrySave();
+            return;
+        }
+        if (y >= slider2Y - sliderHitH / 2f && y <= slider2Y + sliderHitH / 2f && x >= sLeft - 20f && x <= sRight + 20f)
+        {
+            sfxVolume = Math.Clamp((int)Math.Round((x - sLeft) / (sRight - sLeft) * 100f), 0, 100);
+            TrySave();
+            return;
         }
     }
 
@@ -2782,9 +2955,22 @@ public sealed class CanvasGame : IGameClass
             target,
             "开启后不播放宝箱动画，奖励直接入包",
             SettingsPanelX + SettingsPanelWidth / 2f,
-            SettingsCheckboxY + 140f,
+            SettingsCheckboxY + 100f,
             26f,
             Muted);
+
+        // 音量滑块 1：背景音乐
+        DrawSlider(target,
+            SettingsPanelX + 90f, SettingsCheckboxY + 190f,
+            SettingsPanelX + SettingsPanelWidth - 90f,
+            "音乐音量", soundVolume);
+
+        // 音量滑块 2：音效
+        DrawSlider(target,
+            SettingsPanelX + 90f, SettingsCheckboxY + 310f,
+            SettingsPanelX + SettingsPanelWidth - 90f,
+            "音效音量", sfxVolume);
+
         DrawText(
             target,
             "点击空白处关闭",
@@ -2792,6 +2978,42 @@ public sealed class CanvasGame : IGameClass
             SettingsPanelY + SettingsPanelHeight - 34f,
             24f,
             Muted);
+    }
+
+    private const float SliderTrackHeight = 16f;
+    private const float SliderKnobSize = 36f;
+
+    private static void DrawSlider(Canvas target, float left, float y, float right, string label, int value)
+    {
+        var cx = (left + right) / 2f;
+        var cy = y;
+        // 标签
+        DrawText(target, label, cx, cy - 40f, 30f, Ink);
+        // 轨道
+        target.FillPaint = MutedPaint;
+        target.FillRoundedRectangle(left, cy, right - left, SliderTrackHeight, SliderTrackHeight / 2f);
+        // 填充
+        var knobX = left + (right - left) * (value / 100f);
+        target.FillPaint = InkPaint;
+        target.FillRoundedRectangle(left, cy, knobX - left, SliderTrackHeight, SliderTrackHeight / 2f);
+        // 滑块
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(
+            knobX - SliderKnobSize / 2f,
+            cy - SliderKnobSize / 2f + SliderTrackHeight / 2f,
+            SliderKnobSize,
+            SliderKnobSize,
+            10f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(
+            knobX - SliderKnobSize / 2f,
+            cy - SliderKnobSize / 2f + SliderTrackHeight / 2f,
+            SliderKnobSize,
+            SliderKnobSize,
+            10f);
+        // 数值
+        DrawText(target, value + "%", right + 50f, cy + SliderTrackHeight / 2f, 28f, Ink);
     }
 
     private static void DrawDecorations(Canvas target, long nowMs)
@@ -3074,7 +3296,9 @@ public sealed class CanvasGame : IGameClass
         }
         else
         {
-            duration = attackWeapon == MagicWand ? WandAttackDurationMs : SwordAttackDurationMs;
+            duration = attackWeapon == MagicWand ? WandAttackDurationMs
+                     : attackWeapon == Pistol ? PistolAttackDurationMs
+                     : SwordAttackDurationMs;
         }
 
         return Math.Clamp((nowMs - attackStartedMs) / (float)duration, 0f, 1f);
@@ -3091,6 +3315,12 @@ public sealed class CanvasGame : IGameClass
         if (attackWeapon == MagicWand)
         {
             DrawWandAttack(target, nowMs, attackWeapon);
+            return;
+        }
+
+        if (attackWeapon == Pistol)
+        {
+            DrawPistolAttack(target, nowMs, attackWeapon);
             return;
         }
 
@@ -3208,6 +3438,67 @@ public sealed class CanvasGame : IGameClass
         }
     }
 
+    /// <summary>手枪攻击：武器从装备位飞到主角身上 → 连续发射 3 枚子弹飞向单体目标。</summary>
+    private static void DrawPistolAttack(Canvas target, long nowMs, Equipment weapon)
+    {
+        var slotIndex = GetEquippedSlotIndex(weapon);
+        if (slotIndex < 0 || slotIndex >= EquipmentSlots.Length) return;
+        var slot = EquipmentSlots[slotIndex];
+
+        var duration = PistolAttackDurationMs;
+        var tTotal = Math.Clamp((nowMs - attackStartedMs) / (float)duration, 0f, 1f);
+
+        // 阶段 1（0 ~ 0.27）：武器飞到主角身上。
+        // 阶段 2（0.27 ~ 1.0）：武器固定在主角位置，按时刻发射 3 枚子弹。
+        const float flyEndProgress = 0.27f;
+        var playerGunPos = new PointF(PlayerCenterX - 40f, PlayerImageY + 60f);
+        PointF gunPos;
+        if (tTotal < flyEndProgress)
+        {
+            var ft = SmoothStep(tTotal / flyEndProgress);
+            gunPos = Lerp(new PointF(slot.X, slot.Y), playerGunPos, ft);
+        }
+        else
+        {
+            gunPos = playerGunPos;
+        }
+
+        // 画手枪。
+        target.SaveState();
+        target.Translate(gunPos.X, gunPos.Y);
+        target.RotateDegrees(-25f);
+        target.DrawImage(
+            Pistol.Icon!,
+            -Pistol.SlotWidth / 2f,
+            -Pistol.SlotHeight / 2f,
+            Pistol.SlotWidth,
+            Pistol.SlotHeight);
+        target.RestoreState();
+
+        // 子弹：3 发，每发从发射时刻起飞向目标。
+        if (attackTarget is null || !attackTarget.IsAlive) return;
+        var targetPos = new PointF(attackTarget.CenterX, MonsterCenterY);
+        var origin = gunPos;
+        var totalMs = nowMs - attackStartedMs;
+
+        float[] fireMomentMs = { PistolFire1AtMs, PistolFire2AtMs, PistolFire3AtMs };
+        foreach (var fireAt in fireMomentMs)
+        {
+            if (totalMs <= fireAt) continue;
+            // 每发子弹飞行 180ms
+            var travel = Math.Clamp((totalMs - fireAt) / 180f, 0f, 1f);
+            var bt = SmoothStep(travel);
+            var p = Lerp(origin, targetPos, bt);
+            var size = PistolBulletSize * (0.7f + 0.3f * bt);
+            target.DrawImage(
+                PistolBulletImage,
+                p.X - size / 2f,
+                p.Y - size / 2f,
+                size,
+                size);
+        }
+    }
+
     private static float ToDegrees(float radians)
     {
         return radians * (180f / MathF.PI);
@@ -3283,6 +3574,18 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
+        if (rewardKind == RewardKind.Pistol)
+        {
+            var w = Pistol.SlotWidth * scale;
+            var h = Pistol.SlotHeight * scale;
+            target.SaveState();
+            target.Translate(centerX, centerY);
+            target.RotateDegrees(Pistol.SlotAngle);
+            target.DrawImage(Pistol.Icon!, -w / 2f, -h / 2f, w, h);
+            target.RestoreState();
+            return;
+        }
+
         var swordWidth = RewardWidth * scale;
         var swordHeight = RewardHeight * scale;
         target.SaveState();
@@ -3292,7 +3595,7 @@ public sealed class CanvasGame : IGameClass
         target.RestoreState();
     }
 
-    /// <summary>奖励文案：金币带数量，水晶为 +1，剑显示名称。</summary>
+    /// <summary>奖励文案：金币带数量，水晶为 +1，剑/手枪显示名称。</summary>
     private static string GetRewardText()
     {
         if (rewardKind == RewardKind.Coins)
@@ -3305,6 +3608,13 @@ public sealed class CanvasGame : IGameClass
             return rewardCoins > 0
                 ? "+1 突破水晶  +" + FormatNumber(rewardCoins) + " 金币"
                 : "+1 突破水晶";
+        }
+
+        if (rewardKind == RewardKind.Pistol)
+        {
+            return rewardCoins > 0
+                ? "制式手枪  +" + FormatNumber(rewardCoins) + " 金币"
+                : "制式手枪";
         }
 
         return "新手剑";
@@ -3359,21 +3669,40 @@ public sealed class CanvasGame : IGameClass
         target.StrokeWidth = 3f * scale;
         target.StrokeRoundedRectangle(slotX, slotY, slotSize, slotSize, 16f * scale);
 
-        var iconWidth = 150f * scale;
-        var iconHeight = 86f * scale;
-        target.DrawImage(
-            GoldImage,
-            centerX - iconWidth / 2f,
-            slotY + 50f * scale,
-            iconWidth,
-            iconHeight);
-        DrawText(
-            target,
-            "x" + FormatNumber(rewardCoins),
-            centerX,
-            slotY + slotSize - 36f * scale,
-            34f * scale,
-            Ink);
+        if (rewardKind == RewardKind.Pistol)
+        {
+            var iw = Pistol.SlotWidth * scale;
+            var ih = Pistol.SlotHeight * scale;
+            target.SaveState();
+            target.Translate(centerX, slotY + slotSize / 2f);
+            target.RotateDegrees(Pistol.SlotAngle);
+            target.DrawImage(Pistol.Icon!, -iw / 2f, -ih / 2f, iw, ih);
+            target.RestoreState();
+            DrawText(target, Pistol.Name, centerX, slotY + slotSize - 36f * scale, 34f * scale, Ink);
+
+            if (rewardCoins > 0)
+            {
+                DrawText(target, "+" + FormatNumber(rewardCoins) + " 金币", centerX, popupTop + popupHeight - 100f * scale, 32f * scale, Muted);
+            }
+        }
+        else
+        {
+            var iconWidth = 150f * scale;
+            var iconHeight = 86f * scale;
+            target.DrawImage(
+                GoldImage,
+                centerX - iconWidth / 2f,
+                slotY + 50f * scale,
+                iconWidth,
+                iconHeight);
+            DrawText(
+                target,
+                "x" + FormatNumber(rewardCoins),
+                centerX,
+                slotY + slotSize - 36f * scale,
+                34f * scale,
+                Ink);
+        }
 
         DrawText(
             target,
@@ -3419,10 +3748,27 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
-        var slot = EquipmentSlots[0];
+        if (rewardKind == RewardKind.Pistol)
+        {
+            var slot = EquipmentSlots[2];  // 第三栏
+            var center = Lerp(
+                new PointF(DesignWidth / 2f, RewardCenterY),
+                new PointF(slot.X, slot.Y),
+                eased);
+            var w = Pistol.SlotWidth;
+            var h = Pistol.SlotHeight;
+            target.SaveState();
+            target.Translate(center.X, center.Y);
+            target.RotateDegrees(Pistol.SlotAngle);
+            target.DrawImage(Pistol.Icon!, -w / 2f, -h / 2f, w, h);
+            target.RestoreState();
+            return;
+        }
+
+        var swordSlot = EquipmentSlots[0];
         var swordCenter = Lerp(
             new PointF(DesignWidth / 2f, RewardCenterY),
-            new PointF(slot.X, slot.Y),
+            new PointF(swordSlot.X, swordSlot.Y),
             eased);
         var swordWidth = RewardWidth + (SwordSlotWidth - RewardWidth) * eased;
         var swordHeight = RewardHeight + (SwordSlotHeight - RewardHeight) * eased;
@@ -3622,8 +3968,8 @@ public sealed class CanvasGame : IGameClass
 
             if (!unlocked)
             {
-                // 未解锁：半透明遮罩 + lock2 居中覆盖。
-                target.FillPaint = new SolidPaint(Color.FromArgb(170, 0, 0, 0));
+                // 未解锁：半透明浅灰遮罩 + lock2 居中覆盖，保证皮肤仍能看清。
+                target.FillPaint = new SolidPaint(Color.FromArgb(140, 180, 180, 180));
                 target.FillRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
 
                 var lockSize = AvatarPickerSlotSize * 0.55f;
@@ -4248,14 +4594,45 @@ public sealed class CanvasGame : IGameClass
         for (var i = 0; i < ButtonX.Length; i++)
         {
             var centerX = ButtonX[i] + ButtonWidth / 2f;
+            var locked = IsButtonLocked(i);
+            target.Alpha = locked ? 0.35f : 1f;
             target.DrawImage(
                 ButtonIcons[i],
                 centerX - ButtonIconSize / 2f,
                 ButtonIconY,
                 ButtonIconSize,
                 ButtonIconSize);
+            target.Alpha = 1f;
+
+            if (locked)
+            {
+                // 锁定：半透明遮罩 + 居中 lock2 覆盖。
+                target.FillPaint = new SolidPaint(Color.FromArgb(110, 0, 0, 0));
+                target.FillRectangle(
+                    centerX - ButtonIconSize / 2f,
+                    ButtonIconY,
+                    ButtonIconSize,
+                    ButtonIconSize);
+                var lockSize = ButtonIconSize * 0.6f;
+                target.DrawImage(
+                    Lock2Icon,
+                    centerX - lockSize / 2f,
+                    ButtonIconY + ButtonIconSize / 2f - lockSize / 2f,
+                    lockSize,
+                    lockSize);
+            }
+
             DrawCenteredText(target, ButtonLabels[i], centerX, ButtonLabelY, 34f, Ink);
         }
+    }
+
+    /// <summary>底部功能按钮锁定判定：家园需通关 1-10，地图需通关 1-8。装备永远开放。</summary>
+    private static bool IsButtonLocked(int buttonIndex)
+    {
+        if (buttonIndex == 0) return false;  // 装备永远开放
+        if (buttonIndex == 1) return !clearedLevelFlags.Contains(110);  // 家园：通关 1-10
+        if (buttonIndex == 2) return !clearedLevelFlags.Contains(108);  // 地图：通关 1-8
+        return false;
     }
 
     /// <summary>
