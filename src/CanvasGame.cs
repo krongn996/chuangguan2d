@@ -4607,10 +4607,17 @@ public sealed class CanvasGame : IGameClass
             phase == Phase.EnhanceGuide ? Ink : Muted);
     }
 
-    /// <summary>Tab=1：升阶面板（单武器大图 + 品阶/属性 + 消耗 + 升阶按钮，背包在下方共享）。</summary>
+    /// <summary>Tab=1：升阶面板（与强化 Tab 同款左/中箭/右框布局 + 碎片消耗 + 升阶按钮）。</summary>
     private static void DrawGradeUpTab(Canvas target, Equipment? w)
     {
-        DrawGradeBox(target, w);
+        DrawGradeBox(target, EnhanceBeforeX, w);
+        target.DrawImage(
+            EnhanceArrowImage,
+            EnhanceArrowCenterX - EnhanceArrowWidth / 2f,
+            EnhanceArrowCenterY - EnhanceArrowHeight / 2f,
+            EnhanceArrowWidth,
+            EnhanceArrowHeight);
+        DrawGradeBox(target, EnhanceAfterX, w, next: true);
 
         // 消耗碎片提示。
         float costCenterY = EnhanceCostCenterY;
@@ -4638,12 +4645,12 @@ public sealed class CanvasGame : IGameClass
         DrawText(target, "升阶", btnX + btnW / 2f, btnY + btnH / 2f + 2f, 38f, PaperPaint.Color);
     }
 
-    /// <summary>升阶面板武器框：居中大图 + 品阶 + 属性对比（当前 vs 升阶后），与强化面板的 DrawEnhanceBox 同款图标尺寸。</summary>
-    private static void DrawGradeBox(Canvas target, Equipment? w)
+    /// <summary>升阶面板的武器品阶+属性框：与 DrawEnhanceBox 同款布局/尺寸。next=false=当前，next=true=升阶后。</summary>
+    private static void DrawGradeBox(Canvas target, float leftX, Equipment? w, bool next = false)
     {
-        const float boxX = EnhanceBeforeX; // 复用强化面板左框位置
-        const float boxW = EnhanceBoxWidth; // 260
+        const float boxW = EnhanceBoxWidth;  // 260
         const float boxH = EnhanceBoxHeight; // 330
+        float boxX = leftX;
         float boxY = EnhanceBoxY;
 
         target.StrokePaint = InkPaint;
@@ -4656,28 +4663,20 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
-        var centerX = boxX + boxW / 2f;
-
-        // 武器图标：与 DrawEnhanceBox 完全同尺寸（width=200f，按比例算 height）。
+        float cx = boxX + boxW / 2f;
+        // 武器图标：与 DrawEnhanceBox 完全同尺寸。
         float width = 200f;
         float height = width * w.SlotHeight / w.SlotWidth;
         if (height > boxH - 120f) { height = boxH - 120f; width = height * w.SlotWidth / w.SlotHeight; }
-        DrawWeaponIcon(target, w, centerX, boxY + 170f, width, height);
+        DrawWeaponIcon(target, w, cx, boxY + 170f, width, height);
 
-        // 武器名称 + 当前品阶 + 下一阶预览。
-        int curG = w.Grade;
-        int nextG = curG + 1;
-        float curMult = (float)Math.Pow(1.1, curG);
-        float nextMult = (float)Math.Pow(1.1, nextG);
+        int g = next ? w.Grade + 1 : w.Grade;
+        float mult = (float)Math.Pow(1.1, g);
 
-        DrawText(target, w.Name, centerX, boxY + 36f, 28f, Muted);
-        DrawText(target, $"品阶 {curG}  →  {nextG}", centerX, boxY + 74f, 34f, Ink);
-
-        // 当前 / 升阶后属性对比（格式对齐强化面板 DrawEnhanceBox 下方的攻击/生命文字位置）。
-        DrawText(target, $"攻击 +{w.AttackBonus * (w.EnhanceLevel + 1) * curMult:0} → +{w.AttackBonus * (w.EnhanceLevel + 1) * nextMult:0}",
-            centerX, boxY + boxH + 40f, 26f, Ink);
-        DrawText(target, $"生命 +{w.MaxHpBonus * (w.EnhanceLevel + 1) * curMult:0} → +{w.MaxHpBonus * (w.EnhanceLevel + 1) * nextMult:0}",
-            centerX, boxY + boxH + 78f, 26f, Ink);
+        DrawText(target, w.Name, cx, boxY + 36f, 28f, Muted);
+        DrawText(target, $"{g} 阶", cx, boxY + 74f, 34f, Ink);
+        DrawText(target, $"攻击 +{w.AttackBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + boxH - 62f, 26f, Ink);
+        DrawText(target, $"生命 +{w.MaxHpBonus * (w.EnhanceLevel + 1) * mult:0}", cx, boxY + boxH - 28f, 26f, Ink);
     }
 
     /// <summary>Tab=0：原有强化面板内容（前后属性对比 / 金币消耗 / 主按钮 / 倍率）。</summary>

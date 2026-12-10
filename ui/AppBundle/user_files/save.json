@@ -1,6 +1,6 @@
 {
   "Version": 3,
-  "playerImageIndex": 1,
+  "playerImageIndex": 4,
   "unlockedAvatarIds": [
     0,
     1,
@@ -18,28 +18,30 @@
     103,
     104,
     105,
-    106
+    106,
+    107,
+    108
   ],
   "chapter": 1,
-  "levelIndex": 6,
-  "coinCount": 68532,
+  "levelIndex": 8,
+  "coinCount": 866897,
   "diamondCount": 0,
   "crystalCount": 1,
-  "playerAttack": 1100,
-  "playerMaxHp": 5500,
-  "playerHp": 2247,
+  "playerAttack": 2177,
+  "playerMaxHp": 10885,
+  "playerHp": 2565,
   "enhanceGuideDone": true,
   "levelLocked": true,
-  "maxUnlockedLevel": 7,
+  "maxUnlockedLevel": 9,
   "weaponEnhanceLevels": {
-    "10001": 28,
-    "10002": 33,
-    "10003": 45
+    "10001": 79,
+    "10002": 66,
+    "10003": 49
   },
   "weaponGrades": {
-    "10001": 0,
-    "10002": 0,
-    "10003": 0
+    "10001": 1,
+    "10002": 1,
+    "10003": 1
   },
   "equippedWeaponIds": [
     10002,
@@ -65,8 +67,8 @@
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10003": 16,
-    "10002": 19,
-    "10001": 13
+    "10003": 204,
+    "10002": 191,
+    "10001": 171
   }
 }
