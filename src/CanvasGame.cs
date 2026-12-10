@@ -4832,8 +4832,10 @@ public sealed class CanvasGame : IGameClass
             }
 
             DrawWeaponIcon(target, weapon, centerX, EnhanceBoxY + 170f, width, height);
-            DrawText(target, "攻击 +" + weapon.AttackBonus * level, centerX, EnhanceBoxY + EnhanceBoxHeight + 40f, 30f, Ink);
-            DrawText(target, "生命 +" + weapon.MaxHpBonus * level, centerX, EnhanceBoxY + EnhanceBoxHeight + 84f, 30f, Ink);
+            // 强化面板 Box 也要乘 GradeMultiplier，与升阶面板 DrawGradeBox 对齐。
+            float mult = weapon.GradeMultiplier;
+            DrawText(target, $"攻击 +{weapon.AttackBonus * level * mult:0}", centerX, EnhanceBoxY + EnhanceBoxHeight + 40f, 30f, Ink);
+            DrawText(target, $"生命 +{weapon.MaxHpBonus * level * mult:0}", centerX, EnhanceBoxY + EnhanceBoxHeight + 84f, 30f, Ink);
         }
         else
         {
@@ -5110,10 +5112,11 @@ public sealed class CanvasGame : IGameClass
 
         DrawWeaponIcon(target, weapon, DesignWidth / 2f, WeaponInfoY + 290f, iconWidth, iconHeight);
 
-        var attack = weapon.AttackBonus * (weapon.EnhanceLevel + 1);
-        var hp = weapon.MaxHpBonus * (weapon.EnhanceLevel + 1);
-        DrawText(target, "等级 Lv." + weapon.EnhanceLevel, DesignWidth / 2f, WeaponInfoY + 420f, 28f, Muted);
-        DrawText(target, "攻击 +" + attack + "    生命 +" + hp, DesignWidth / 2f, WeaponInfoY + 460f, 30f, Ink);
+        var mult = weapon.GradeMultiplier;
+        var attack = weapon.AttackBonus * (weapon.EnhanceLevel + 1) * mult;
+        var hp = weapon.MaxHpBonus * (weapon.EnhanceLevel + 1) * mult;
+        DrawText(target, $"等级 Lv.{weapon.EnhanceLevel}    品阶 {weapon.Grade} 阶", DesignWidth / 2f, WeaponInfoY + 420f, 28f, Muted);
+        DrawText(target, $"攻击 +{attack:0}    生命 +{hp:0}", DesignWidth / 2f, WeaponInfoY + 460f, 30f, Ink);
 
         var textCenterX = DesignWidth / 2f;
         const float innerWidth = WeaponInfoWidth - 120f;

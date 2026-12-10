@@ -23,30 +23,30 @@
     108
   ],
   "chapter": 1,
-  "levelIndex": 8,
-  "coinCount": 983606,
+  "levelIndex": 0,
+  "coinCount": 1015172,
   "diamondCount": 0,
   "crystalCount": 1,
-  "playerAttack": 2177,
-  "playerMaxHp": 10885,
-  "playerHp": 8738,
+  "playerAttack": 833,
+  "playerMaxHp": 4164,
+  "playerHp": 4124,
   "enhanceGuideDone": true,
   "levelLocked": true,
   "maxUnlockedLevel": 9,
   "weaponEnhanceLevels": {
     "10001": 79,
-    "10002": 66,
+    "10002": 67,
     "10003": 49
   },
   "weaponGrades": {
     "10001": 1,
-    "10002": 1,
+    "10002": 2,
     "10003": 1
   },
   "equippedWeaponIds": [
     10002,
-    10001,
-    10003,
+    null,
+    null,
     null,
     null
   ],
@@ -67,8 +67,8 @@
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10003": 227,
-    "10002": 212,
-    "10001": 193
+    "10003": 228,
+    "10002": 113,
+    "10001": 196
   }
 }
