@@ -1,4 +1,4 @@
-#if CLIENT
+﻿#if CLIENT
 using GameUI.Control;
 using GameUI.Control.Struct;
 
@@ -188,6 +188,26 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image AmplifyEntryImage = new("image/pic/common/zfrk.png");
     private static readonly GameCore.ResourceType.Image SettingsImage = new("image/pic/common/set.png");
     private static readonly GameCore.ResourceType.Image[] ButtonIcons = { GearIcon, HomeIcon, MapIcon };
+    // —— 世界地图面板素材（放在 ui/image/pic/ 根目录）——
+    private static readonly GameCore.ResourceType.Image MapTopBanner = new("image/pic/maptop.png");
+    private static readonly GameCore.ResourceType.Image MapPalaceTile = new("image/pic/palace.png");
+    private static readonly GameCore.ResourceType.Image MapSnowTile = new("image/pic/snow.png");
+    private static readonly GameCore.ResourceType.Image MapVolcanoTile = new("image/pic/volcano.png");
+    private static readonly GameCore.ResourceType.Image MapDesertTile = new("image/pic/desert.png");
+    private static readonly GameCore.ResourceType.Image MapForestTile = new("image/pic/forest.png");
+    private static readonly GameCore.ResourceType.Image MapMineTile = new("image/pic/mine.png");
+    private static readonly GameCore.ResourceType.Image MapGrasslandTile = new("image/pic/grassland.png");
+
+    /// <summary>世界地图里的一个地块定义：图片、显示名、屏幕矩形。</summary>
+    private sealed class MapTileDef
+    {
+        public required GameCore.ResourceType.Image Image { get; init; }
+        public required string DisplayName { get; init; }
+        public float X { get; init; }
+        public float Y { get; init; }
+        public float Width { get; init; }
+        public float Height { get; init; }
+    }
 
     private static readonly Equipment NoviceSword = new()
     {
@@ -712,6 +732,24 @@ public sealed class CanvasGame : IGameClass
         return true;
     }
     private static bool settingsOpen;
+
+    // —— 世界地图面板状态 ——
+    private static bool mapOpen;
+    /// <summary>7 个地块：[0] 宫殿居中偏大，[1..6] 冰川/火山/沙漠/森林/矿洞/初始之地。</summary>
+    private static readonly MapTileDef[] MapTiles =
+    {
+        new() { Image = MapPalaceTile,   DisplayName = "宫殿",     X = 300f, Y = 440f,  Width = 480f, Height = 400f },
+        new() { Image = MapSnowTile,     DisplayName = "冰川",     X = 720f, Y = 820f,  Width = 280f, Height = 200f },
+        new() { Image = MapVolcanoTile,  DisplayName = "火山",     X = 80f,  Y = 900f,  Width = 280f, Height = 200f },
+        new() { Image = MapDesertTile,   DisplayName = "沙漠",     X = 720f, Y = 1060f, Width = 280f, Height = 200f },
+        new() { Image = MapForestTile,   DisplayName = "森林",     X = 80f,  Y = 1140f, Width = 280f, Height = 200f },
+        new() { Image = MapMineTile,     DisplayName = "矿洞",     X = 720f, Y = 1300f, Width = 280f, Height = 200f },
+        new() { Image = MapGrasslandTile,DisplayName = "初始之地", X = 80f,  Y = 1380f, Width = 280f, Height = 200f },
+    };
+    /// <summary>每个地块上一次被点中的时间戳（毫秒），0 表示未被点击。</summary>
+    private static readonly long[] MapTileClickMs = new long[7];
+    private const long MapTileClickAnimMs = 220L;
+
     // 设置项：跳过宝箱动画，直接展示奖励入包。
     private static bool skipChestAnimation;
     // 设置项：音量 0-100（整数）。
@@ -1496,6 +1534,8 @@ public sealed class CanvasGame : IGameClass
         Array.Clear(slotAmplifyLevels);
         firstClearedLevels.Clear();
         settingsOpen = false;
+        mapOpen = false;
+        Array.Clear(MapTileClickMs);
         skipChestAnimation = false;
         coinGainAmount = 0;
         playerAttack = BasePlayerAttack;
@@ -2035,6 +2075,12 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
+        if (mapOpen)
+        {
+            HandleMapPressed(x, y);
+            return;
+        }
+
         // 锁与选关箭头：死亡/通关/奖励弹窗期间不响应，避免点击弹窗被立绘或按钮拦截。
         if (phase != Phase.Dead && phase != Phase.TutorialClear && phase != Phase.ItemReveal)
         {
@@ -2111,7 +2157,7 @@ public sealed class CanvasGame : IGameClass
             {
                 if (!IsButtonLocked(2))
                 {
-                    // 地图界面暂未实现，只弹提示。后续可接 OpenMap。
+                    OpenMap();
                 }
                 return;
             }
@@ -2695,6 +2741,54 @@ public sealed class CanvasGame : IGameClass
         weaponPickerSlot = -1;
     }
 
+    private static void OpenMap()
+    {
+        profileOpen = false;
+        enhanceOpen = false;
+        amplifyOpen = false;
+        settingsOpen = false;
+        weaponInfoSlot = -1;
+        weaponPickerSlot = -1;
+        mapOpen = true;
+        Array.Clear(MapTileClickMs);
+    }
+
+    private static void CloseMap()
+    {
+        mapOpen = false;
+        Array.Clear(MapTileClickMs);
+        TrySave();
+    }
+
+    /// <summary>世界地图面板点击处理：关闭按钮 / 7 个地块。</summary>
+    private static void HandleMapPressed(float x, float y)
+    {
+        // 右上角关闭按钮（与 ProfileCloseCenter 同位，复用坐标）。
+        if (IsInsideCircle(x, y, ProfileCloseCenterX, ProfileCloseCenterY, ProfileCloseHitRadius))
+        {
+            CloseMap();
+            return;
+        }
+        // 点击面板外的空白区域也关闭。
+        if (x < 0 || x > DesignWidth || y < 0 || y > DesignHeight)
+        {
+            CloseMap();
+            return;
+        }
+        // 命中哪个地块。
+        for (var i = 0; i < MapTiles.Length; i++)
+        {
+            var t = MapTiles[i];
+            if (x >= t.X && x <= t.X + t.Width && y >= t.Y && y <= t.Y + t.Height)
+            {
+                MapTileClickMs[i] = Environment.TickCount64;
+                // 暂未接入具体关卡，只在控制台留下点击事件，后续接选关。
+                System.Diagnostics.Debug.WriteLine($"[Map] 点击地块 #{i} {t.DisplayName}");
+                return;
+            }
+        }
+    }
+
     /// <summary>当前是否显示黑色引导滤镜（宝箱引导或强化引导）。</summary>
     private static bool IsGuideFilterActive()
     {
@@ -2850,6 +2944,10 @@ public sealed class CanvasGame : IGameClass
         {
             DrawSettingsPanel(target);
         }
+        else if (mapOpen)
+        {
+            DrawMapPanel(target, Environment.TickCount64);
+        }
 
         // 武器详情 / 更换装备弹窗盖在面板之上。
         if (weaponInfoSlot >= 0)
@@ -2959,7 +3057,7 @@ public sealed class CanvasGame : IGameClass
     /// </summary>
     private static bool ShouldDrawTopBarLate()
     {
-        if (profileOpen || enhanceOpen || settingsOpen || amplifyOpen)
+        if (profileOpen || enhanceOpen || settingsOpen || amplifyOpen || mapOpen)
         {
             return false;
         }
@@ -3152,6 +3250,87 @@ public sealed class CanvasGame : IGameClass
             SettingsPanelY + SettingsPanelHeight - 34f,
             24f,
             Muted);
+    }
+
+    /// <summary>世界地图面板：顶图 banner + 白底 + 7 个地块（宫殿居中偏大，下方 6 个交错），点击地块有缩放动画。</summary>
+    private static void DrawMapPanel(Canvas target, long nowMs)
+    {
+        // 半透明黑遮罩
+        target.FillPaint = new SolidPaint(Color.FromArgb(180, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        // 白色主面板（四周留 40 边距）
+        const float panelPad = 40f;
+        const float bannerHeight = 520f;
+        var panelX = panelPad;
+        var panelY = panelPad;
+        var panelW = DesignWidth - panelPad * 2f;
+        var panelH = DesignHeight - panelPad * 2f;
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(panelX, panelY, panelW, panelH);
+
+        // 顶部 banner：maptop.png，居中裁切缩放填满宽度
+        target.DrawImage(MapTopBanner, panelX, panelY, panelW, bannerHeight);
+        // 底部渐隐过渡到白色（最后 60px 叠白色半透明）
+        target.FillPaint = new SolidPaint(Color.FromArgb(180, 255, 255, 255));
+        target.FillRectangle(panelX, panelY + bannerHeight - 60f, panelW, 60f);
+
+        // 关闭按钮（右上角，复用 ProfileCloseCenter）
+        DrawText(target, "×", ProfileCloseCenterX, ProfileCloseCenterY, 54f, Muted);
+
+        // 面板标题
+        DrawText(target, "世界地图", DesignWidth / 2f, panelY + bannerHeight + 40f, 40f, Ink);
+
+        // 7 个地块
+        for (var i = 0; i < MapTiles.Length; i++)
+        {
+            var tile = MapTiles[i];
+            var clickMs = MapTileClickMs[i];
+            float scale = 1f;
+            float whiteTint = 0f;
+            if (clickMs > 0)
+            {
+                var elapsed = nowMs - clickMs;
+                if (elapsed < MapTileClickAnimMs)
+                {
+                    // 前 40% 时间缩小到 0.92，后 60% 弹到 1.05 再落回 1.0
+                    var t = (float)elapsed / MapTileClickAnimMs;
+                    if (t < 0.4f) scale = 1f - 0.08f * (t / 0.4f);
+                    else scale = 0.92f + 0.13f * ((t - 0.4f) / 0.6f);
+                    whiteTint = 0.6f * Math.Max(0f, 1f - t * 1.5f);
+                }
+                else
+                {
+                    MapTileClickMs[i] = 0;
+                }
+            }
+
+            var cx = tile.X + tile.Width / 2f;
+            var cy = tile.Y + tile.Height / 2f;
+
+            target.SaveState();
+            target.Translate(cx, cy);
+            target.Scale(scale, scale);
+            // 白色圆角底板
+            target.FillPaint = PaperPaint;
+            target.FillRoundedRectangle(
+                -tile.Width / 2f, -tile.Height / 2f, tile.Width, tile.Height, 24f);
+            // 地块图
+            target.DrawImage(
+                tile.Image,
+                -tile.Width / 2f, -tile.Height / 2f, tile.Width, tile.Height);
+            // 点击白色高光
+            if (whiteTint > 0.01f)
+            {
+                target.FillPaint = new SolidPaint(Color.FromArgb((int)(whiteTint * 200f), 255, 255, 255));
+                target.FillRoundedRectangle(
+                    -tile.Width / 2f, -tile.Height / 2f, tile.Width, tile.Height, 24f);
+            }
+            target.RestoreState();
+
+            // 地块名字画在图下方，不受缩放影响
+            DrawText(target, tile.DisplayName, cx, tile.Y + tile.Height + 30f, 30f, Ink);
+        }
     }
 
     private const float SliderTrackHeight = 16f;
