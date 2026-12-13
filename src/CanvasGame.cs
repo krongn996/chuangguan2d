@@ -109,6 +109,10 @@ public sealed class CanvasGame : IGameClass
     {
         public float CenterX { get; init; }
         public bool IsElite { get; init; }
+        /// <summary>怪物外观；主线史莱姆默认，无尽矿坑按体型切换金矿图。</summary>
+        public GameCore.ResourceType.Image Image { get; init; } = SlimeImage;
+        /// <summary>渲染尺寸倍率：金矿按小/中/大/巨逐级放大。</summary>
+        public float RenderScale { get; init; } = 1f;
         public int Attack { get; init; } = SlimeAttack;
         public int MaxHp { get; init; } = SlimeMaxHp;
         public int Hp { get; set; } = SlimeMaxHp;
@@ -134,6 +138,11 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image SlimeImage = new("image/pic/monster/slm.png");
     private static readonly GameCore.ResourceType.Image EliteSlimeImage = new("image/pic/monster/jyslm.png");
     private static readonly GameCore.ResourceType.Image DefeatedImage = new("image/pic/monster/sw.png");
+    // 无尽矿坑：金矿四种体型（小/中/大/巨）。
+    private static readonly GameCore.ResourceType.Image GoldSmallImage = new("image/pic/monster/gold_small.png");
+    private static readonly GameCore.ResourceType.Image GoldMediumImage = new("image/pic/monster/gold_medium.png");
+    private static readonly GameCore.ResourceType.Image GoldLargeImage = new("image/pic/monster/gold_large.png");
+    private static readonly GameCore.ResourceType.Image GoldHugeImage = new("image/pic/monster/gold_huge.png");
     private static readonly GameCore.ResourceType.Image PlayerImage001 = new("image/pic/people/zj.png");
     private static readonly GameCore.ResourceType.Image PlayerImage002 = new("image/pic/people/zj002.png");
     private static readonly GameCore.ResourceType.Image PlayerImage003 = new("image/pic/people/zj003.png");
@@ -190,23 +199,31 @@ public sealed class CanvasGame : IGameClass
     private static readonly GameCore.ResourceType.Image[] ButtonIcons = { GearIcon, HomeIcon, MapIcon };
     // —— 世界地图面板素材（放在 ui/image/pic/ 根目录）——
     private static readonly GameCore.ResourceType.Image MapTopBanner = new("image/pic/maptop.png");
-    private static readonly GameCore.ResourceType.Image MapPalaceTile = new("image/pic/palace.png");
-    private static readonly GameCore.ResourceType.Image MapSnowTile = new("image/pic/snow.png");
-    private static readonly GameCore.ResourceType.Image MapVolcanoTile = new("image/pic/volcano.png");
-    private static readonly GameCore.ResourceType.Image MapDesertTile = new("image/pic/desert.png");
-    private static readonly GameCore.ResourceType.Image MapForestTile = new("image/pic/forest.png");
-    private static readonly GameCore.ResourceType.Image MapMineTile = new("image/pic/mine.png");
-    private static readonly GameCore.ResourceType.Image MapGrasslandTile = new("image/pic/grassland.png");
+    private static readonly GameCore.ResourceType.Image MapReturnBtn = new("image/pic/map_cropped/return.png");
+    // 地块图用裁剪了白色边缘的版本（保存在 map_cropped/ 子目录）
+    private static readonly GameCore.ResourceType.Image MapPalaceTile = new("image/pic/map_cropped/palace.png");
+    private static readonly GameCore.ResourceType.Image MapSnowTile = new("image/pic/map_cropped/snow.png");
+    private static readonly GameCore.ResourceType.Image MapVolcanoTile = new("image/pic/map_cropped/volcano.png");
+    private static readonly GameCore.ResourceType.Image MapDesertTile = new("image/pic/map_cropped/desert.png");
+    private static readonly GameCore.ResourceType.Image MapForestTile = new("image/pic/map_cropped/forest.png");
+    private static readonly GameCore.ResourceType.Image MapMineTile = new("image/pic/map_cropped/mine.png");
+    private static readonly GameCore.ResourceType.Image MapGrasslandTile = new("image/pic/map_cropped/grassland.png");
 
-    /// <summary>世界地图里的一个地块定义：图片、显示名、屏幕矩形。</summary>
+    /// <summary>世界地图里的一个地块定义：图片、显示名、屏幕矩形、原图尺寸。</summary>
     private sealed class MapTileDef
     {
         public required GameCore.ResourceType.Image Image { get; init; }
         public required string DisplayName { get; init; }
+        /// <summary>对应章节：1~6 为主线章节；0 表示副本入口（无尽矿坑）。</summary>
+        public int Chapter { get; init; }
+        /// <summary>底板左（内容区域内的绝对坐标）。</summary>
         public float X { get; init; }
         public float Y { get; init; }
         public float Width { get; init; }
         public float Height { get; init; }
+        /// <summary>原图像素尺寸（contain 计算用）。</summary>
+        public float ImgW { get; init; }
+        public float ImgH { get; init; }
     }
 
     private static readonly Equipment NoviceSword = new()
@@ -524,6 +541,15 @@ public sealed class CanvasGame : IGameClass
     // 章节：第 0 章为新手教程「？？？」，第 1 章「初始之地」关卡数不限。
     private const string TutorialChapterName = "？？？";
     private const string ChapterOneName = "初始之地";
+    // 无尽矿坑副本（不占章节序号，通过地图中的矿洞进入）。
+    private const string MineDungeonName = "无尽矿坑";
+    private const int GoldAttack = 1;
+    private const int GoldBaseMaxHp = 10;
+    // 无尽矿坑金币：第 1 关击杀/通关均为 100，之后每关递增 50%。
+    private const long GoldBaseCoinReward = 100L;
+    private const double GoldCoinGrowth = 1.5;
+    // 前 3 关小、4~6 关中、7~9 关大、10 关起巨。
+    private const int GoldLevelsPerTier = 3;
     private const int ChapterOneSlimeAttack = 15;
     private const int ChapterOneSlimeMaxHp = 30;
     private const int ChapterOneEliteAttack = 50;
@@ -639,6 +665,16 @@ public sealed class CanvasGame : IGameClass
     // 当前章节：0 = 新手教程「？？？」，1 = 初始之地（关卡数不限）。
     private static int chapter;
     private static int levelIndex;
+    // —— 无尽矿坑副本状态 ——
+    // 是否处于副本：副本沿用 chapter=1 的战斗/UI 规则，但关卡与奖励独立。
+    private static bool isMineDungeon;
+    // 副本最高已通关层（0 起），存档后再次进入从该层继续。
+    private static int mineDungeonLevel;
+    // 进入副本前的主线章节/关卡备份，退出副本时恢复。
+    private static int mainChapter = 1;
+    private static int mainLevelIndex;
+    // 各主线章节已通过的最高关（key=章节，value=0 起关卡序号）。
+    private static readonly Dictionary<int, int> chapterProgress = new();
     private static int playerHp = BasePlayerMaxHp;
     private static int playerMaxHp = BasePlayerMaxHp;
     private static int playerAttack = BasePlayerAttack;
@@ -733,22 +769,43 @@ public sealed class CanvasGame : IGameClass
     }
     private static bool settingsOpen;
 
-    // —— 世界地图面板状态 ——
+    // —— 世界地图面板状态（长条状可上下滑动） ——
     private static bool mapOpen;
-    /// <summary>7 个地块：[0] 宫殿居中偏大，[1..6] 冰川/火山/沙漠/森林/矿洞/初始之地。</summary>
+    /// <summary>卷轴总高（宽松值，不精确依赖）。</summary>
+    private const float MapContentHeight = 4500f;
+    private const float MapScrollAreaTop = 0f;
+    private const float MapScrollAreaBottom = DesignHeight;
+    private const float MapScrollAreaHeight = MapScrollAreaBottom - MapScrollAreaTop;
+    private static float mapScrollOffset;
+    private static bool mapDragging;
+    private static float mapDragStartY;
+    private static float mapDragLastY;
+    private const float MapDragThreshold = 8f;
+    /// <summary>6 地块统一 boxW=580, boxH=360 → contain 后所有图 drawH=360（视觉等高）。
+    /// 左块 X=40，右块 X=460。</summary>
+    private const float MapTileBoxW = 580f;
+    private const float MapTileBoxH = 360f;
+    private const float MapTileLeftX = 40f;
+    private const float MapTileRightX = 460f;
+    /// <summary>背景已按角色图方式处理：从四边泛洪去白底 + 边缘羽化 + 内容包围盒裁剪。
+    /// Width/Height = contain 后的实际 draw 尺寸，消除白底留白；所有 tile 居中在左轨道 X=330 / 右轨道 X=750。</summary>
+    private const float MapTileLeftCenterX = 330f;
+    private const float MapTileRightCenterX = 750f;
     private static readonly MapTileDef[] MapTiles =
     {
-        new() { Image = MapPalaceTile,   DisplayName = "宫殿",     X = 300f, Y = 440f,  Width = 480f, Height = 400f },
-        new() { Image = MapSnowTile,     DisplayName = "冰川",     X = 720f, Y = 820f,  Width = 280f, Height = 200f },
-        new() { Image = MapVolcanoTile,  DisplayName = "火山",     X = 80f,  Y = 900f,  Width = 280f, Height = 200f },
-        new() { Image = MapDesertTile,   DisplayName = "沙漠",     X = 720f, Y = 1060f, Width = 280f, Height = 200f },
-        new() { Image = MapForestTile,   DisplayName = "森林",     X = 80f,  Y = 1140f, Width = 280f, Height = 200f },
-        new() { Image = MapMineTile,     DisplayName = "矿洞",     X = 720f, Y = 1300f, Width = 280f, Height = 200f },
-        new() { Image = MapGrasslandTile,DisplayName = "初始之地", X = 80f,  Y = 1380f, Width = 280f, Height = 200f },
+        new() { Image = MapPalaceTile,    DisplayName = "宫殿",     Chapter = 6, X = 260f, Y = 1572f, Width = 560f, Height = 477f, ImgW = 670f, ImgH = 570f },
+        // palace 底 1572+477=2049, gap 20, 每块 Y 差 330
+        new() { Image = MapSnowTile,      DisplayName = "冰川",     Chapter = 5, X = MapTileLeftCenterX - 258.5f,  Y = 2069f, Width = 517f, Height = 360f, ImgW = 647f, ImgH = 451f },
+        new() { Image = MapVolcanoTile,   DisplayName = "火山",     Chapter = 4, X = MapTileRightCenterX - 287.5f, Y = 2399f, Width = 575f, Height = 360f, ImgW = 602f, ImgH = 377f },
+        new() { Image = MapDesertTile,    DisplayName = "沙漠",     Chapter = 3, X = MapTileLeftCenterX - 286f,    Y = 2729f, Width = 572f, Height = 360f, ImgW = 634f, ImgH = 399f },
+        new() { Image = MapForestTile,    DisplayName = "森林",     Chapter = 2, X = MapTileRightCenterX - 269f,   Y = 3059f, Width = 538f, Height = 360f, ImgW = 635f, ImgH = 425f },
+        new() { Image = MapMineTile,      DisplayName = "矿洞",     Chapter = 0, X = MapTileLeftCenterX - 287f,    Y = 3389f, Width = 574f, Height = 360f, ImgW = 502f, ImgH = 315f },
+        new() { Image = MapGrasslandTile, DisplayName = "初始之地", Chapter = 1, X = MapTileRightCenterX - 285.5f, Y = 3719f, Width = 571f, Height = 360f, ImgW = 634f, ImgH = 400f },
     };
-    /// <summary>每个地块上一次被点中的时间戳（毫秒），0 表示未被点击。</summary>
     private static readonly long[] MapTileClickMs = new long[7];
     private const long MapTileClickAnimMs = 220L;
+    private static float MaxMapScroll => Math.Min(0f, MapScrollAreaHeight - MapContentHeight);
+    private static float ClampMapScroll(float v) => Math.Clamp(v, MaxMapScroll, 0f);
 
     // 设置项：跳过宝箱动画，直接展示奖励入包。
     private static bool skipChestAnimation;
@@ -800,11 +857,22 @@ public sealed class CanvasGame : IGameClass
             ? pendingLevelIndex
             : levelIndex;
 
-    /// <summary>当前章节名：顶部关卡信息里跟在「0-1」后面的文字。</summary>
-    private static string ChapterName => chapter == 0 ? TutorialChapterName : ChapterOneName;
+    /// <summary>主线章节名（按地图自下而上推进：初始之地 → 森林 → 沙漠 → 火山 → 冰川 → 宫殿）。</summary>
+    private static readonly string[] ChapterNames =
+    {
+        TutorialChapterName, ChapterOneName, "森林", "沙漠", "火山", "冰川", "宫殿",
+    };
 
-    /// <summary>顶部关卡信息文字，例如「0-1 ？？？」「1-3 初始之地」。</summary>
-    private static string LevelLabel => chapter + "-" + (DisplayLevelIndex + 1) + " " + ChapterName;
+    /// <summary>当前章节名：顶部关卡信息里跟在「0-1」后面的文字。</summary>
+    private static string ChapterName =>
+        isMineDungeon ? MineDungeonName
+        : chapter >= 0 && chapter < ChapterNames.Length ? ChapterNames[chapter]
+        : ChapterOneName;
+
+    /// <summary>顶部关卡信息文字：副本显示「无尽矿坑1」，主线显示「1-3 初始之地」。</summary>
+    private static string LevelLabel => isMineDungeon
+        ? MineDungeonName + (DisplayLevelIndex + 1)
+        : chapter + "-" + (DisplayLevelIndex + 1) + " " + ChapterName;
 
     /// <summary>是否可以显示多级强化竖列按钮：第 1 章（含 1-1）之后，且不在强化引导阶段。</summary>
     private static bool CanShowBatchButtons => chapter >= 1 && phase != Phase.EnhanceGuide;
@@ -900,12 +968,58 @@ public sealed class CanvasGame : IGameClass
         {
             TrySave();
         }
-        // 到达过的关卡视为已解锁，可用箭头选关。
-        maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex);
-        monsters.Clear();
-        if (chapter == 0)
+        // 到达过的关卡视为已解锁，可用箭头选关；副本进度独立记录，不污染主线。
+        if (isMineDungeon)
         {
-            // 怪物居中排列：1 只居中，2 只并列居中，3 只横向均分。
+            // 副本的已通过层数由 OnLevelCleared 记录，进入下一关不提前算作已通过。
+        }
+        else if (chapter == 1)
+        {
+            maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex);
+        }
+        else if (chapter > 1)
+        {
+            chapterProgress[chapter] = Math.Max(chapterProgress.GetValueOrDefault(chapter), levelIndex);
+        }
+        monsters.Clear();
+        if (isMineDungeon)
+        {
+            // 无尽矿坑：固定 3 只金矿，攻击恒为 1；第 1 关每只 10 血，之后每关血量翻倍。
+            // 体型按关卡分段：1~3 小、4~6 中、7~9 大、10 关起巨。
+            var tier = levelIndex / GoldLevelsPerTier;
+            var goldImage = tier switch
+            {
+                0 => GoldSmallImage,
+                1 => GoldMediumImage,
+                2 => GoldLargeImage,
+                _ => GoldHugeImage,
+            };
+            var goldScale = tier switch
+            {
+                0 => 0.75f,
+                1 => 0.95f,
+                2 => 1.15f,
+                _ => 1.35f,
+            };
+            // long 计算后封顶，避免高关卡左移溢出。
+            var goldHp = levelIndex >= 28
+                ? int.MaxValue
+                : (int)Math.Min(int.MaxValue, GoldBaseMaxHp * (1L << levelIndex));
+            for (var i = 0; i < MonsterCentersX.Length; i++)
+            {
+                monsters.Add(new Monster
+                {
+                    CenterX = MonsterCentersX[i],
+                    Image = goldImage,
+                    RenderScale = goldScale,
+                    Attack = GoldAttack,
+                    MaxHp = goldHp,
+                    Hp = goldHp,
+                });
+            }
+        }
+        else if (chapter == 0)
+        {            // 怪物居中排列：1 只居中，2 只并列居中，3 只横向均分。
             var centers = levelIndex switch
             {
                 0 => new[] { 540f },
@@ -1158,6 +1272,12 @@ public sealed class CanvasGame : IGameClass
     /// <summary>第 1 章击败单只怪物的金币：本关通关奖励的 20%，上下浮动 10%。</summary>
     private static long GetMonsterKillCoinReward()
     {
+        // 无尽矿坑只掉金币：第 1 关每只 100，之后每关递增 50%。
+        if (isMineDungeon)
+        {
+            return GetMineDungeonCoinReward();
+        }
+
         if (chapter != 1)
         {
             return 0L;
@@ -1167,6 +1287,13 @@ public sealed class CanvasGame : IGameClass
         var baseReward = levelReward * ChapterOneKillRewardRatio;
         var factor = 1.0 + (CoinRandom.NextDouble() * 2.0 - 1.0) * ChapterOneKillRewardVariance;
         return Math.Max(1L, (long)Math.Round(baseReward * factor, MidpointRounding.AwayFromZero));
+    }
+
+    /// <summary>无尽矿坑单关金币：第 1 关 100，之后每关递增 50%。击杀与通关奖励同值。</summary>
+    private static long GetMineDungeonCoinReward()
+    {
+        var reward = GoldBaseCoinReward * Math.Pow(GoldCoinGrowth, levelIndex);
+        return Math.Max(1L, (long)Math.Round(reward, MidpointRounding.AwayFromZero));
     }
 
     /// <summary>击败怪物的金币直接加到余额，并在右上角显示 +N，不播放掉落动画。</summary>
@@ -1190,8 +1317,23 @@ public sealed class CanvasGame : IGameClass
     /// </summary>
     private static void OnLevelCleared()
     {
+        if (isMineDungeon)
+        {
+            // 无尽矿坑：只记录已通过的最高层，不参与主线碎片/水晶奖励。
+            mineDungeonLevel = Math.Max(mineDungeonLevel, levelIndex);
+            TrySave();
+            return;
+        }
+
         // 通关即视为到达，下一关解锁，即便当前处于上锁循环也能用右箭头前进。
-        maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex + 1);
+        if (chapter == 1)
+        {
+            maxUnlockedLevel = Math.Max(maxUnlockedLevel, levelIndex + 1);
+        }
+        else if (chapter > 1)
+        {
+            chapterProgress[chapter] = Math.Max(chapterProgress.GetValueOrDefault(chapter), levelIndex + 1);
+        }
 
         // 记录通关 + 检查皮肤解锁条件。
         TryRecordLevelClear(chapter, levelIndex);
@@ -1288,7 +1430,12 @@ public sealed class CanvasGame : IGameClass
         }
         else if (phase == Phase.LevelClear && nowMs - levelClearStartedMs >= LevelClearDelayMs)
         {
-            if (chapter == 1)
+            if (isMineDungeon)
+            {
+                // 无尽矿坑：只掉落金币宝箱，第 1 关 100，之后每关递增 50%。
+                BeginChestReward(RewardKind.Coins, GetMineDungeonCoinReward(), true, nowMs);
+            }
+            else if (chapter == 1)
             {
                 // 初始之地每关掉落金币宝箱：1-1 为 300，之后每关多 100。
                 // 1-6 额外掉落制式手枪（首次通关）。
@@ -1535,6 +1682,8 @@ public sealed class CanvasGame : IGameClass
         firstClearedLevels.Clear();
         settingsOpen = false;
         mapOpen = false;
+        mapDragging = false;
+        mapScrollOffset = 0f;
         Array.Clear(MapTileClickMs);
         skipChestAnimation = false;
         coinGainAmount = 0;
@@ -1614,6 +1763,10 @@ public sealed class CanvasGame : IGameClass
         public int sfxVolume = 80;
         // 武器碎片收集：key=武器 Id，value=已收集碎片数。
         public Dictionary<int, int> weaponShardCounts = new();
+        // 无尽矿坑已通过的最高层（0 起）。
+        public int mineDungeonLevel;
+        // 各主线章节已通过的最高关（key=章节，value=已通过的最高关 0 起）。
+        public Dictionary<int, int> chapterProgress = new();
     }
 
     private static SaveData CaptureSaveData()
@@ -1623,8 +1776,8 @@ public sealed class CanvasGame : IGameClass
             playerImageIndex = playerImageIndex,
             unlockedAvatarIds = new HashSet<int>(unlockedAvatarIds),
             clearedLevelFlags = new HashSet<int>(clearedLevelFlags),
-            chapter = chapter,
-            levelIndex = levelIndex,
+            chapter = isMineDungeon ? mainChapter : chapter,
+            levelIndex = isMineDungeon ? mainLevelIndex : levelIndex,
             coinCount = coinCount,
             diamondCount = diamondCount,
             crystalCount = crystalCount,
@@ -1644,6 +1797,8 @@ public sealed class CanvasGame : IGameClass
             soundVolume = soundVolume,
             sfxVolume = sfxVolume,
             weaponShardCounts = new Dictionary<int, int>(weaponShardCounts),
+            mineDungeonLevel = mineDungeonLevel,
+            chapterProgress = new Dictionary<int, int>(chapterProgress),
         };
         for (var i = 0; i < equippedSlots.Length; i++)
         {
@@ -1670,6 +1825,16 @@ public sealed class CanvasGame : IGameClass
         foreach (var f in data.clearedLevelFlags) clearedLevelFlags.Add(f);
         chapter = data.chapter;
         levelIndex = data.levelIndex;
+        isMineDungeon = false;
+        mineDungeonLevel = data.mineDungeonLevel;
+        chapterProgress.Clear();
+        if (data.chapterProgress != null)
+        {
+            foreach (var pair in data.chapterProgress)
+            {
+                chapterProgress[pair.Key] = pair.Value;
+            }
+        }
         coinCount = data.coinCount;
         diamondCount = data.diamondCount;
         crystalCount = data.crystalCount;
@@ -2077,7 +2242,7 @@ public sealed class CanvasGame : IGameClass
 
         if (mapOpen)
         {
-            HandleMapPressed(x, y);
+            HandleMapPressed(target, e, x, y);
             return;
         }
 
@@ -2209,6 +2374,14 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
+        // 地图面板长条滚动（向上拖 = 看下面内容 = scrollOffset 更负）。
+        if (mapOpen && mapDragging)
+        {
+            mapScrollOffset = ClampMapScroll(mapScrollOffset + (y - mapDragLastY));
+            mapDragLastY = y;
+            return;
+        }
+
         // 强化面板背包拖动（向上拖 = 看后面的武器）。
         if (enhanceOpen && enhanceDragging)
         {
@@ -2244,6 +2417,22 @@ public sealed class CanvasGame : IGameClass
             dragSlotIndex = -1;
             dragActive = false;
             target.ReleasePointer(e.PointerButtons);
+            return;
+        }
+
+        // 地图面板拖动释放：位移 > 阈值算滑动，否则算点击地块。
+        if (mapOpen && mapDragging)
+        {
+            mapDragging = false;
+            target.ReleasePointer(e.PointerButtons);
+            if (TryGetDesignPoint(target, e, out var x, out var y))
+            {
+                float dy = Math.Abs(y - mapDragStartY);
+                if (dy <= MapDragThreshold)
+                {
+                    HandleMapTap(x, y);
+                }
+            }
             return;
         }
 
@@ -2750,21 +2939,27 @@ public sealed class CanvasGame : IGameClass
         weaponInfoSlot = -1;
         weaponPickerSlot = -1;
         mapOpen = true;
+        mapScrollOffset = MaxMapScroll; // 打开默认滚到最下面（最新解锁的关卡）
+        mapDragging = false;
         Array.Clear(MapTileClickMs);
     }
 
     private static void CloseMap()
     {
         mapOpen = false;
+        mapDragging = false;
         Array.Clear(MapTileClickMs);
         TrySave();
     }
 
-    /// <summary>世界地图面板点击处理：关闭按钮 / 7 个地块。</summary>
-    private static void HandleMapPressed(float x, float y)
+    /// <summary>世界地图面板：关闭按钮 / 启动拖动 / 点击地块（命中坐标要扣 scrollOffset）。</summary>
+    private static void HandleMapPressed(Canvas target, PointerEventArgs e, float x, float y)
     {
-        // 右上角关闭按钮（与 ProfileCloseCenter 同位，复用坐标）。
-        if (IsInsideCircle(x, y, ProfileCloseCenterX, ProfileCloseCenterY, ProfileCloseHitRadius))
+        // 右下角返回按钮位置（必须与 DrawMapPanel 的绘制坐标完全一致）
+        const float MapReturnBtnX = 960f;
+        const float MapReturnBtnY = 1700f;
+        const float MapReturnBtnHit = 42f;
+        if (IsInsideCircle(x, y, MapReturnBtnX, MapReturnBtnY, MapReturnBtnHit))
         {
             CloseMap();
             return;
@@ -2775,18 +2970,85 @@ public sealed class CanvasGame : IGameClass
             CloseMap();
             return;
         }
-        // 命中哪个地块。
+        // 在可视滚动区内按下：CapturePointer + 记起点，后续 Moved 判定是否真的拖动。
+        if (y >= MapScrollAreaTop && y <= MapScrollAreaBottom)
+        {
+            mapDragging = true;
+            mapDragStartY = y;
+            mapDragLastY = y;
+            target.CapturePointer(e.PointerButtons);
+        }
+    }
+
+    /// <summary>地图面板点击判定（仅当没有被滑动手势吞掉时才走到这里）。
+    /// 传入的是屏幕坐标；命中地块时要把 scrollOffset 加回去。</summary>
+    private static void HandleMapTap(float x, float y)
+    {
+        // 地块坐标在"内容区域"内，屏幕 y = 内容 y + MapScrollAreaTop + scrollOffset
+        var contentY = y - MapScrollAreaTop - mapScrollOffset;
         for (var i = 0; i < MapTiles.Length; i++)
         {
             var t = MapTiles[i];
-            if (x >= t.X && x <= t.X + t.Width && y >= t.Y && y <= t.Y + t.Height)
+            if (x >= t.X && x <= t.X + t.Width && contentY >= t.Y && contentY <= t.Y + t.Height)
             {
                 MapTileClickMs[i] = Environment.TickCount64;
-                // 暂未接入具体关卡，只在控制台留下点击事件，后续接选关。
-                System.Diagnostics.Debug.WriteLine($"[Map] 点击地块 #{i} {t.DisplayName}");
+                EnterMapDestination(t);
                 return;
             }
         }
+    }
+
+    /// <summary>点击地图地块：矿洞进入无尽矿坑副本，其余地块进入对应章节已通过的最高关。</summary>
+    private static void EnterMapDestination(MapTileDef tile)
+    {
+        CloseMap();
+        if (tile.Chapter <= 0)
+        {
+            EnterMineDungeon();
+        }
+        else
+        {
+            EnterChapter(tile.Chapter);
+        }
+    }
+
+    /// <summary>进入主线章节，并从该章已通过的最高关继续（无进度则从第 1 关开始）。</summary>
+    private static void EnterChapter(int targetChapter)
+    {
+        isMineDungeon = false;
+        chapter = Math.Clamp(targetChapter, 1, ChapterNames.Length - 1);
+        var cleared = chapter == 1
+            ? Math.Max(0, maxUnlockedLevel - 1)
+            : Math.Max(0, chapterProgress.GetValueOrDefault(chapter));
+        levelIndex = cleared;
+        pendingLevelIndex = levelIndex;
+        levelSwitchQueued = false;
+        levelLocked = false;
+        LoadLevel(levelIndex);
+        phase = Phase.MonsterDrop;
+        dropStartedMs = Environment.TickCount64;
+        TrySave();
+    }
+
+    /// <summary>进入无尽矿坑副本，从已通过的最高层继续（无进度则从无尽矿坑1开始）。</summary>
+    private static void EnterMineDungeon()
+    {
+        if (!isMineDungeon)
+        {
+            mainChapter = chapter;
+            mainLevelIndex = levelIndex;
+        }
+        isMineDungeon = true;
+        // 副本沿用主线第 1 章的战斗与 UI 规则，仅关卡进度与奖励独立。
+        chapter = 1;
+        levelIndex = Math.Max(0, mineDungeonLevel);
+        pendingLevelIndex = levelIndex;
+        levelSwitchQueued = false;
+        levelLocked = false;
+        LoadLevel(levelIndex);
+        phase = Phase.MonsterDrop;
+        dropStartedMs = Environment.TickCount64;
+        TrySave();
     }
 
     /// <summary>当前是否显示黑色引导滤镜（宝箱引导或强化引导）。</summary>
@@ -2803,20 +3065,27 @@ public sealed class CanvasGame : IGameClass
                y >= PlayerImageY && y <= PlayerImageY + PlayerImageHeight;
     }
 
-    /// <summary>把画布点击坐标换算成设计坐标。</summary>
+    /// <summary>MatchWidth 下的视口布局：宽度恒为 1080，高度随屏幕比例自适应（≥1920）。
+    /// 内容顶部对齐，多出的高度由 PaperPaint 铺满，因此不需要任何坐标偏移。</summary>
+    private static (float OffsetX, float OffsetY, float ViewW, float ViewH) GetViewportLayout()
+    {
+        var viewport = GameUI.Device.ScreenViewport.Primary.Size;
+        var viewW = viewport.Width > 0f ? viewport.Width : DesignWidth;
+        var viewH = viewport.Height > 0f ? viewport.Height : DesignHeight;
+        return (0f, 0f, viewW, viewH);
+    }
+
     private static bool TryGetDesignPoint(Canvas target, PointerEventArgs e, out float x, out float y)
     {
         x = 0f;
         y = 0f;
-        var size = target.ActualSize;
-        if (!e.HasPosition || size.Width <= 0 || size.Height <= 0)
+        if (!e.HasPosition)
         {
             return false;
         }
-
-        var scale = Math.Min(size.Width / DesignWidth, size.Height / DesignHeight);
-        x = (e.X - (size.Width - DesignWidth * scale) / 2f) / scale;
-        y = (e.Y - (size.Height - DesignHeight * scale) / 2f) / scale;
+        // MatchWidth 下画布坐标系与设计布局一致（原点对齐、宽度 1080），指针坐标可直接使用。
+        x = e.X;
+        y = e.Y;
         return true;
     }
 
@@ -2840,8 +3109,11 @@ public sealed class CanvasGame : IGameClass
         {
             return;
         }
-        // 未到达过的关卡不允许通过箭头进入。
-        if (next == baseIndex || next > maxUnlockedLevel)
+        // 未到达过的关卡不允许通过箭头进入；副本以已通过的最高层为上限。
+        var selectableLimit = isMineDungeon
+            ? Math.Max(mineDungeonLevel, levelIndex)
+            : maxUnlockedLevel;
+        if (next == baseIndex || next > selectableLimit)
         {
             return;
         }
@@ -2908,16 +3180,15 @@ public sealed class CanvasGame : IGameClass
         UpdatePhase(nowMs);
 
         target.ResetState();
-        target.FillPaint = PaperPaint;
-        target.FillRectangle(0, 0, size.Width, size.Height);
+        // Contain 模式不裁剪内容，但视口在设计坐标下可能大于 1080×1920（长屏/宽屏）。
+        // 用视口实际尺寸铺满 PaperPaint 消除引擎默认黑边，再让 1080×1920 内容居中。
+        var layout = GetViewportLayout();
 
-        // 设计坐标等比适配，窗口变化时保持 main.png 的相对位置。
-        var scale = Math.Min(size.Width / DesignWidth, size.Height / DesignHeight);
-        var offsetX = (size.Width - DesignWidth * scale) / 2f;
-        var offsetY = (size.Height - DesignHeight * scale) / 2f;
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(0, 0, layout.ViewW, layout.ViewH);
+
         target.SaveState();
-        target.Translate(offsetX, offsetY);
-        target.Scale(scale, scale);
+        target.Translate(layout.OffsetX, layout.OffsetY);
         drawTopBarLate = ShouldDrawTopBarLate();
         DrawScene(target, nowMs);
         if (profileOpen)
@@ -2969,13 +3240,11 @@ public sealed class CanvasGame : IGameClass
 
         target.RestoreState();
 
-        // 顶部整体栏：重新建立一次画布变换后单独绘制，
-        // 与宝箱、战斗等场景状态完全解耦，位置只由常量决定。
+        // 顶部整体栏：重建居中偏移后单独绘制，避免继承主场景任何变换。
         if (drawTopBarLate)
         {
             target.SaveState();
-            target.Translate(offsetX, offsetY);
-            target.Scale(scale, scale);
+            target.Translate(layout.OffsetX, layout.OffsetY);
             DrawLevelBar(target);
             target.RestoreState();
         }
@@ -3123,8 +3392,10 @@ public sealed class CanvasGame : IGameClass
             target,
             ArrowRightIcon,
             LevelArrowRightCenterX,
-            (chapter == 0 && displayIndex + 1 < TutorialLevelCount || chapter > 0) &&
-            displayIndex + 1 <= maxUnlockedLevel);
+            isMineDungeon
+                ? displayIndex < Math.Max(mineDungeonLevel, levelIndex)
+                : ((chapter == 0 && displayIndex + 1 < TutorialLevelCount || chapter > 0) &&
+                    displayIndex + 1 <= maxUnlockedLevel));
 
         // 关卡信息「章节-关卡 章节名」，用实测墨迹框做垂直定位，水平按中心对齐。
         DrawInkCenteredText(
@@ -3252,36 +3523,36 @@ public sealed class CanvasGame : IGameClass
             Muted);
     }
 
-    /// <summary>世界地图面板：顶图 banner + 白底 + 7 个地块（宫殿居中偏大，下方 6 个交错），点击地块有缩放动画。</summary>
+    /// <summary>世界地图面板：整条卷轴（banner + 所有地块）整体 translate scrollOffset 上下滑动。
+    /// 卷轴从屏幕 (0,0) 开始（无 padding），banner fit to 1080 保持比例。</summary>
     private static void DrawMapPanel(Canvas target, long nowMs)
     {
-        // 半透明黑遮罩
+        var layout = GetViewportLayout();
+
+        // 半透明黑遮罩：铺满整个可视区域（长屏上下不留缝）。
         target.FillPaint = new SolidPaint(Color.FromArgb(180, 0, 0, 0));
-        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+        target.FillRectangle(0, 0, layout.ViewW, layout.ViewH);
 
-        // 白色主面板（四周留 40 边距）
-        const float panelPad = 40f;
-        const float bannerHeight = 520f;
-        var panelX = panelPad;
-        var panelY = panelPad;
-        var panelW = DesignWidth - panelPad * 2f;
-        var panelH = DesignHeight - panelPad * 2f;
+        // —— 卷轴整体：banner + 所有地块，跟着 scrollOffset translate ——
+        // translate 起点 (0, scrollOffset)，scrollOffset=0 时卷轴顶在屏幕 Y=0
+        target.SaveState();
+        target.Translate(0f, mapScrollOffset);
+
+        // 卷轴白底：高度额外覆盖视口高度，滚到底时长屏下方也不会露出遮罩。
         target.FillPaint = PaperPaint;
-        target.FillRectangle(panelX, panelY, panelW, panelH);
+        target.FillRectangle(0, 0, DesignWidth, MapContentHeight + layout.ViewH);
 
-        // 顶部 banner：maptop.png，居中裁切缩放填满宽度
-        target.DrawImage(MapTopBanner, panelX, panelY, panelW, bannerHeight);
-        // 底部渐隐过渡到白色（最后 60px 叠白色半透明）
-        target.FillPaint = new SolidPaint(Color.FromArgb(180, 255, 255, 255));
-        target.FillRectangle(panelX, panelY + bannerHeight - 60f, panelW, 60f);
+        // —— banner：原图 1024×1536，底部渐变带已裁掉 → 裁剪后 1024×1490 ——
+        const float BannerImgW = 1024f;
+        const float BannerImgH = 1490f;
+        var bannerDrawW = DesignWidth; // 1080
+        var bannerDrawH = BannerImgH * (DesignWidth / BannerImgW); // 1490 * 1080/1024 ≈ 1571.5
+        target.DrawImage(MapTopBanner, 0f, 0f, bannerDrawW, bannerDrawH);
+        // 盖 banner 图片底部亮度渐变带（裁掉 46 行后仍有纹理色差），PaperPaint 满宽盖 20px
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(0f, bannerDrawH - 20f, DesignWidth, 21f);
 
-        // 关闭按钮（右上角，复用 ProfileCloseCenter）
-        DrawText(target, "×", ProfileCloseCenterX, ProfileCloseCenterY, 54f, Muted);
-
-        // 面板标题
-        DrawText(target, "世界地图", DesignWidth / 2f, panelY + bannerHeight + 40f, 40f, Ink);
-
-        // 7 个地块
+        // —— 7 个地块：无描边无白底，纯图片 contain + 点击动画 ——
         for (var i = 0; i < MapTiles.Length; i++)
         {
             var tile = MapTiles[i];
@@ -3293,7 +3564,6 @@ public sealed class CanvasGame : IGameClass
                 var elapsed = nowMs - clickMs;
                 if (elapsed < MapTileClickAnimMs)
                 {
-                    // 前 40% 时间缩小到 0.92，后 60% 弹到 1.05 再落回 1.0
                     var t = (float)elapsed / MapTileClickAnimMs;
                     if (t < 0.4f) scale = 1f - 0.08f * (t / 0.4f);
                     else scale = 0.92f + 0.13f * ((t - 0.4f) / 0.6f);
@@ -3311,26 +3581,55 @@ public sealed class CanvasGame : IGameClass
             target.SaveState();
             target.Translate(cx, cy);
             target.Scale(scale, scale);
-            // 白色圆角底板
-            target.FillPaint = PaperPaint;
-            target.FillRoundedRectangle(
-                -tile.Width / 2f, -tile.Height / 2f, tile.Width, tile.Height, 24f);
-            // 地块图
+            // contain 绘制原图到底板区域（透明背景，保持原比例不变形）
+            var containScale = Math.Min(tile.Width / tile.ImgW, tile.Height / tile.ImgH);
+            var imgDrawW = tile.ImgW * containScale;
+            var imgDrawH = tile.ImgH * containScale;
             target.DrawImage(
                 tile.Image,
-                -tile.Width / 2f, -tile.Height / 2f, tile.Width, tile.Height);
-            // 点击白色高光
+                -imgDrawW / 2f, -imgDrawH / 2f, imgDrawW, imgDrawH);
+            // 点击白色高光（叠在图片实际绘制区域上，不暴露白色方块感）
             if (whiteTint > 0.01f)
             {
-                target.FillPaint = new SolidPaint(Color.FromArgb((int)(whiteTint * 200f), 255, 255, 255));
-                target.FillRoundedRectangle(
-                    -tile.Width / 2f, -tile.Height / 2f, tile.Width, tile.Height, 24f);
+                target.FillPaint = new SolidPaint(Color.FromArgb((int)(whiteTint * 160f), 255, 255, 255));
+                target.FillRectangle(
+                    -imgDrawW / 2f, -imgDrawH / 2f, imgDrawW, imgDrawH);
             }
             target.RestoreState();
 
-            // 地块名字画在图下方，不受缩放影响
-            DrawText(target, tile.DisplayName, cx, tile.Y + tile.Height + 30f, 30f, Ink);
+            // 地块名字画在图下方
+            DrawText(target, tile.DisplayName, cx, tile.Y + tile.Height + 36f, 32f, Ink);
         }
+
+        target.RestoreState();
+
+        // —— 固定层（不跟着 scrollOffset）：返回按钮 ——
+
+        // 返回按钮：右下角（圆圈位置）
+        const float MapReturnBtnSize = 76f;
+        const float MapReturnBtnX = 960f;
+        const float MapReturnBtnY = 1700f;
+        target.DrawImage(MapReturnBtn, MapReturnBtnX - MapReturnBtnSize / 2f, MapReturnBtnY - MapReturnBtnSize / 2f, MapReturnBtnSize, MapReturnBtnSize);
+
+        // 滚动条暂时隐藏
+        // DrawMapScrollBar(target, DesignWidth - 24f, 60f, 20f, DesignHeight - 120f);
+    }
+
+    /// <summary>右侧滚动条：薄轨道 + 拇指，拇指位置 = scrollOffset 比例。</summary>
+    private static void DrawMapScrollBar(Canvas target, float x, float y, float w, float h)
+    {
+        target.FillPaint = new SolidPaint(Color.FromArgb(60, 0, 0, 0));
+        target.FillRoundedRectangle(x, y, w, h, w / 2f);
+
+        var range = -MaxMapScroll;
+        if (range <= 0f)
+        {
+            return;
+        }
+        var thumbH = Math.Max(60f, h * (MapScrollAreaHeight / MapContentHeight));
+        var thumbY = y + (-mapScrollOffset / range) * (h - thumbH);
+        target.FillPaint = new SolidPaint(Color.FromArgb(140, 60, 60, 60));
+        target.FillRoundedRectangle(x, thumbY, w, thumbH, w / 2f);
     }
 
     private const float SliderTrackHeight = 16f;
@@ -3438,10 +3737,12 @@ public sealed class CanvasGame : IGameClass
             }
 
             var offset = GetMonsterDropOffset(i, nowMs) + GetMonsterExitOffset(i, nowMs);
-            var left = monster.CenterX - MonsterWidth / 2f;
-            var top = MonsterCenterY - MonsterHeight / 2f + offset;
-            if (x >= left && x <= left + MonsterWidth &&
-                y >= top && y <= top + MonsterHeight)
+            var hitW = MonsterWidth * monster.RenderScale;
+            var hitH = MonsterHeight * monster.RenderScale;
+            var left = monster.CenterX - hitW / 2f;
+            var top = MonsterCenterY - hitH / 2f + offset;
+            if (x >= left && x <= left + hitW &&
+                y >= top && y <= top + hitH)
             {
                 return i;
             }
@@ -3459,17 +3760,14 @@ public sealed class CanvasGame : IGameClass
             var shakeX = GetMonsterShakeOffset(monster, nowMs);
             if (monster.IsAlive)
             {
-                var x = monster.CenterX - MonsterWidth / 2f + shakeX;
-                var y = MonsterCenterY - MonsterHeight / 2f + dropOffset;
-                target.DrawImage(
-                    monster.IsElite ? EliteSlimeImage : SlimeImage,
-                    x,
-                    y,
-                    MonsterWidth,
-                    MonsterHeight);
+                var renderW = MonsterWidth * monster.RenderScale;
+                var renderH = MonsterHeight * monster.RenderScale;
+                var x = monster.CenterX - renderW / 2f + shakeX;
+                var y = MonsterCenterY - renderH / 2f + dropOffset;
+                target.DrawImage(monster.Image, x, y, renderW, renderH);
 
                 var barX = monster.CenterX - MonsterHpBarWidth / 2f + shakeX;
-                var barY = MonsterCenterY + MonsterHeight / 2f + 18f + dropOffset;
+                var barY = MonsterCenterY + renderH / 2f + 18f + dropOffset;
                 target.FillPaint = PaperPaint;
                 target.FillRectangle(barX, barY, MonsterHpBarWidth, 14f);
                 if (monster.Hp > 0)
@@ -3488,7 +3786,7 @@ public sealed class CanvasGame : IGameClass
                 {
                     const float markerWidth = 64f;
                     const float markerHeight = 44f;
-                    var markerBottom = MonsterCenterY - MonsterHeight / 2f + dropOffset - 16f;
+                    var markerBottom = MonsterCenterY - MonsterHeight * monster.RenderScale / 2f + dropOffset - 16f;
                     target.FillPaint = InkPaint;
                     target.FillTriangle(
                         monster.CenterX + shakeX - markerWidth / 2f,

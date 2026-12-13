@@ -13,6 +13,7 @@ public static class CanvasProjectSettings
     public const int DesignWidth = 1920;
     public const int DesignHeight = 1080;
 
-    // Contain：完整显示设计区域，多余屏幕空间可用于扩展布局。
-    public const ScaleMode Scaling = ScaleMode.Contain;
+    // MatchWidth：宽度精确匹配 1080，高度按屏幕比例自适应（主流竖屏手机均 ≥1920）。
+    // 主流竖屏比例下左右不裁、上下不裁；画布坐标系 = 1080 × 实际高度，点击坐标与绘制一致。
+    public const ScaleMode Scaling = ScaleMode.MatchWidth;
 }
