@@ -1,0 +1,548 @@
+#if CLIENT
+using GameUI.Control;
+using GameUI.Control.Struct;
+namespace GameEntry;
+
+using static CanvasGame;
+using static GameTool;
+using static SaveSystem;
+using static EnemySystem;
+using static SkillSystem;
+using static PlayerSystem;
+using static EffectSystem;
+using static UISystem;
+
+/// <summary>CanvasGame 拆分出的职责模块（方法体逐字搬运，行为不变）。</summary>
+internal static class PlayerSystem
+{
+    internal static bool CanGradeUp(Equipment weapon)
+    {
+        return weapon != null &&
+               weaponShardCounts.TryGetValue(weapon.Id, out var n) &&
+               n >= GetGradeUpCost(weapon.Grade);
+    }
+
+    internal static bool TryGradeUp(Equipment weapon)
+    {
+        if (weapon == null) return false;
+        var cost = GetGradeUpCost(weapon.Grade);
+        if (!weaponShardCounts.TryGetValue(weapon.Id, out var n) || n < cost) return false;
+        weaponShardCounts[weapon.Id] = n - cost;
+        weapon.Grade += 1;
+        RecalculatePlayerStats();
+        TrySave();
+        return true;
+    }
+
+
+    /// <summary>死亡弹窗：重新挑战当前关 / 返回上一关 / 打开强化面板。</summary>
+    internal static void HandleDeadPressed(float x, float y)
+    {
+        for (var i = 0; i < DeadButtonTexts.Length; i++)
+        {
+            var buttonY = DeadButtonTop + i * (DeadButtonHeight + DeadButtonGap);
+            if (x < DeadButtonX || x > DeadButtonX + DeadButtonWidth ||
+                y < buttonY || y > buttonY + DeadButtonHeight)
+            {
+                continue;
+            }
+
+            if (i == 0)
+            {
+                // 重新挑战：满血重载当前关，怪物重新从上落下。
+                LoadLevel(levelIndex);
+                phase = Phase.MonsterDrop;
+                dropStartedMs = Environment.TickCount64;
+            }
+            else if (i == 1)
+            {
+                ReturnToPreviousLevel();
+            }
+            else
+            {
+                // 关闭强化面板后仍停留在死亡弹窗。
+                OpenEnhance();
+            }
+            return;
+        }
+    }
+
+
+    /// <summary>进入第 1 章「初始之地」：从 1-1 开始，之后不能再回到第 0 章。</summary>
+    internal static void EnterChapterOne()
+    {
+        chapter = 1;
+        maxUnlockedLevel = 0;
+        levelIndex = 0;
+        pendingLevelIndex = 0;
+        levelSwitchQueued = false;
+        levelLocked = false;
+        LoadLevel(0);
+        // 1-1 开始前暂停，由魔法少女赠送简易魔法杖。
+        phase = Phase.WeaponGiftGuide;
+    }
+
+
+    internal static void ResetPlayer()
+    {
+        chapter = 0;
+        Array.Clear(equippedSlots);
+        ownedEquipment.Clear();
+        usedThisCycle.Clear();
+        boltTargets.Clear();
+        attackWeapon = null;
+        markedTarget = null;
+        markedMonsterIndex = -1;
+        weaponCursor = 0;
+        dragSlotIndex = -1;
+        dragActive = false;
+        dragFromProfile = false;
+        weaponInfoSlot = -1;
+        weaponPickerSlot = -1;
+        damageNumbers.Clear();
+        rewardKind = RewardKind.None;
+        rewardCoins = 0;
+        playerImageIndex = 1;
+        coinCount = 0;
+        diamondCount = 0;
+        crystalCount = 0;
+        playerUpgradeLevel = 0;
+        weaponShardCounts.Clear();
+        // 所有武器强化等级一次性清回初始值（避免新增武器时漏加）。
+        foreach (var w in AllWeapons)
+        {
+            w.EnhanceLevel = 0;
+            w.EnhanceCost = EnhanceBaseCost;
+            w.Grade = 0;
+        }
+        enhanceGuideDone = false;
+        levelLocked = false;
+        maxUnlockedLevel = 0;
+        pendingLevelIndex = 0;
+        levelSwitchQueued = false;
+        profileOpen = false;
+        profileScroll = 0f;
+        profileDragging = false;
+        avatarPickerOpen = false;
+        enhanceOpen = false;
+        enhanceSelectedWeapon = null;
+        enhanceSelectedMultiplier = 1;
+        enhanceMultiplierExpanded = false;
+        amplifyOpen = false;
+        amplifyCrystalCount = 0;
+        amplifyGainAmount = 0;
+        Array.Clear(slotAmplifyLevels);
+        firstClearedLevels.Clear();
+        settingsOpen = false;
+        mapOpen = false;
+        mapDragging = false;
+        mapScrollOffset = 0f;
+        Array.Clear(MapTileClickMs);
+        skipChestAnimation = false;
+        coinGainAmount = 0;
+        playerAttack = BasePlayerAttack;
+        playerMaxHp = BasePlayerMaxHp;
+        playerHp = BasePlayerMaxHp;
+    }
+
+    // ========== 皮肤解锁 ==========
+
+
+    /// <summary>检查指定索引的皮肤是否已解锁。</summary>
+    internal static bool IsAvatarUnlocked(int avatarIndex)
+    {
+        if (avatarIndex < 0 || avatarIndex >= AvatarList.Length) return false;
+        return unlockedAvatarIds.Contains(AvatarList[avatarIndex].Id);
+    }
+
+
+    /// <summary>开新档：重置为初始状态，覆盖旧存档。</summary>
+    internal static void StartNewRun()
+    {
+        ResetPlayer();
+        TrySave();
+    }
+
+
+    /// <summary>开启第一关宝箱：获得并装备新手剑，属性加在主角面板上。</summary>
+    internal static void AcquireNoviceSword()
+    {
+        if (!ownedEquipment.Contains(NoviceSword))
+        {
+            ownedEquipment.Add(NoviceSword);
+        }
+
+        if (!HasNoviceSword)
+        {
+            EquipWeaponToFirstEmptySlot(NoviceSword);
+        }
+    }
+
+
+    internal static void AcquirePistol()
+    {
+        if (!ownedEquipment.Contains(Pistol))
+        {
+            ownedEquipment.Add(Pistol);
+        }
+
+        // 装备位排列：法杖(1) 剑(2) 手枪(3) 空 空
+        // 如果法杖和剑已装备，直接装到槽位 2（0 基索引第3个）。
+        // 否则尽量放到第3位（槽位索引 2）。
+        if (!ownedEquipment.Contains(MagicWand))
+        {
+            // 还没有法杖，先不管顺序，放第一个空槽。
+            EquipWeaponToFirstEmptySlot(Pistol);
+        }
+        else
+        {
+            // 法杖已有。确保槽位 0=法杖, 槽位 1=剑, 槽位 2=手枪
+            EnsureSlot(0, MagicWand);
+            EnsureSlot(1, NoviceSword);
+            EnsureSlot(2, Pistol);
+        }
+        TrySave();
+    }
+
+
+    /// <summary>将指定武器放到指定槽位；若已有其他武器在该槽，先移走它；目标武器若在其他槽则先移除原位置。</summary>
+    internal static void EnsureSlot(int slot, Equipment weapon)
+    {
+        // 先确保 weapon 不在其他槽
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            if (equippedSlots[i] == weapon && i != slot)
+            {
+                equippedSlots[i] = null;
+            }
+        }
+        equippedSlots[slot] = weapon;
+        var oldMaxHp = playerMaxHp;
+        RecalculatePlayerStats();
+        if (playerMaxHp > oldMaxHp)
+        {
+            playerHp += playerMaxHp - oldMaxHp;
+        }
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+    }
+
+
+    /// <summary>把武器装备到指定槽位；若该武器已在其他槽位，先从原槽位移除。</summary>
+    internal static void EquipWeapon(Equipment weapon, int slotIndex)
+    {
+        var existing = Array.IndexOf(equippedSlots, weapon);
+        if (existing >= 0)
+        {
+            equippedSlots[existing] = null;
+        }
+
+        equippedSlots[slotIndex] = weapon;
+        var oldMaxHp = playerMaxHp;
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerMaxHp, playerHp + Math.Max(0, playerMaxHp - oldMaxHp));
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+        TrySave();
+    }
+
+
+    internal static void EquipWeaponToFirstEmptySlot(Equipment weapon)
+    {
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            if (equippedSlots[i] is null)
+            {
+                EquipWeapon(weapon, i);
+                return;
+            }
+        }
+    }
+
+
+    internal static void UnequipWeapon(int slotIndex)
+    {
+        if (equippedSlots[slotIndex] is null)
+        {
+            return;
+        }
+
+        equippedSlots[slotIndex] = null;
+        RecalculatePlayerStats();
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+        TrySave();
+    }
+
+
+    internal static void SwapEquipmentSlots(int from, int to)
+    {
+        if (from == to)
+        {
+            return;
+        }
+
+        (equippedSlots[from], equippedSlots[to]) = (equippedSlots[to], equippedSlots[from]);
+        usedThisCycle.Clear();
+        TrySave();
+    }
+
+
+    internal static void RecalculatePlayerStats()
+    {
+        var attack = BasePlayerAttack;
+        var maxHp = BasePlayerMaxHp;
+        for (var i = 0; i < equippedSlots.Length; i++)
+        {
+            var weapon = equippedSlots[i];
+            if (weapon is null)
+            {
+                continue;
+            }
+
+            attack += GetEffectiveAttackBonus(weapon, i);
+            maxHp += GetEffectiveMaxHpBonus(weapon, i);
+        }
+
+        // 角色升级加成：每级 +10% 总属性（乘算，与武器/强化加成叠加）。
+        if (playerUpgradeLevel > 0)
+        {
+            var mult = 1f + playerUpgradeLevel * 0.1f;
+            attack = (int)Math.Round(attack * mult);
+            maxHp = (int)Math.Round(maxHp * mult);
+        }
+
+        playerAttack = attack;
+        playerMaxHp = maxHp;
+        playerHp = Math.Min(playerHp, playerMaxHp);
+    }
+
+
+    /// <summary>确认赠杖：获得简易魔法杖，新手剑移到第 2 格，魔法杖放到第 1 格。</summary>
+    internal static void GrantMagicWand()
+    {
+        if (!ownedEquipment.Contains(MagicWand))
+        {
+            ownedEquipment.Add(MagicWand);
+        }
+
+        var swordSlot = Array.IndexOf(equippedSlots, NoviceSword);
+        if (swordSlot >= 0)
+        {
+            equippedSlots[swordSlot] = null;
+        }
+
+        equippedSlots[1] = NoviceSword;
+        equippedSlots[0] = MagicWand;
+        var oldMaxHp = playerMaxHp;
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerMaxHp, playerHp + Math.Max(0, playerMaxHp - oldMaxHp));
+        usedThisCycle.Clear();
+        weaponCursor = 0;
+    }
+
+
+    internal static void BeginWalking()
+    {
+        phase = Phase.Walking;
+        walkStartedMs = Environment.TickCount64;
+    }
+
+
+    /// <summary>
+    /// 计算从当前武器等级起，最多能强化多少级（上限 maxCount + 金币限制），
+    /// 返回实际升级数和总花费。100% 基于 EnhanceLevel 纯函数，与 EnhanceCost 字段解耦。
+    /// maxCount <= 0 表示 MAX：一直升到金币不够。
+    /// </summary>
+    internal static (int count, long cost) CalcEnhanceBatch(Equipment weapon, int maxCount)
+    {
+        if (maxCount <= 0) maxCount = int.MaxValue;
+        int level = weapon.EnhanceLevel;
+        if (level < 0 || level > 100000) return (0, 0);
+
+        long totalCost = 0;
+        int actual = 0;
+        while (actual < maxCount)
+        {
+            long nextCost = GetCostForLevel(level + actual);
+            if (nextCost <= 0 || nextCost >= long.MaxValue) break;
+            if (totalCost > long.MaxValue - nextCost) break;
+            if (totalCost + nextCost > coinCount) break;
+            totalCost += nextCost;
+            actual++;
+        }
+        return (actual, totalCost);
+    }
+
+
+    /// <summary>
+    /// 批量强化：一次升 count 级，金币不够时自动停在能升的最大数量。
+    /// count=0 表示 MAX：一直升到金币不够。
+    /// </summary>
+    internal static bool TryEnhance(int count = 1)
+    {
+        var target = EnhanceSelectedWeapon;
+        if (target is null)
+        {
+            return false;
+        }
+
+        int requestedMax = count <= 0 ? int.MaxValue : count;
+        var (actual, totalCost) = CalcEnhanceBatch(target, requestedMax);
+        if (actual == 0 || totalCost <= 0 || totalCost > coinCount)
+        {
+            return false;
+        }
+
+        coinCount -= totalCost;
+        target.EnhanceLevel += actual;
+        // EnhanceCost 字段不再作为核心数据源，不更新。下一次计算完全由 EnhanceLevel 反推。
+        target.EnhanceCost = GetCostForLevel(target.EnhanceLevel); // 仅同步为展示用
+        var wasEquipped = equippedSlots.Contains(target);
+        RecalculatePlayerStats();
+        if (wasEquipped)
+        {
+            playerHp = Math.Min(playerMaxHp, playerHp + target.MaxHpBonus * actual);
+        }
+        enhanceSelectedWeapon = target;
+
+        TrySave();
+
+        // 引导目标达成：关闭强化面板并恢复游戏，继续前往下一关。
+        if (phase == Phase.EnhanceGuide && NoviceSword.EnhanceLevel >= EnhanceGuideLevel)
+        {
+            enhanceGuideDone = true;
+            enhanceOpen = false;
+            BeginWalking();
+        }
+        return true;
+    }
+
+
+    internal static void OpenLevelUp()
+    {
+        profileOpen = false;
+        enhanceOpen = false;
+        amplifyOpen = false;
+        levelUpOpen = true;
+    }
+
+
+    internal static void CloseLevelUp()
+    {
+        levelUpOpen = false;
+        // 升级面板从个人信息打开，关闭后返回个人信息。
+        profileOpen = true;
+    }
+
+
+    internal static void HandleLevelUpPressed(float x, float y)
+    {
+        // 关闭按钮（×）或面板外区域。
+        if (IsInsideCircle(x, y, LevelUpPanelCloseCenterX, LevelUpPanelCloseCenterY, LevelUpPanelCloseHitR) ||
+            x < LevelUpPanelX || x > LevelUpPanelX + LevelUpPanelWidth ||
+            y < LevelUpPanelY || y > LevelUpPanelY + LevelUpPanelHeight)
+        {
+            CloseLevelUp();
+            return;
+        }
+
+        // 确认按钮。
+        if (x >= LevelUpConfirmX && x <= LevelUpConfirmX + LevelUpConfirmW &&
+            y >= LevelUpConfirmY && y <= LevelUpConfirmY + LevelUpConfirmH)
+        {
+            TryLevelUp();
+        }
+    }
+
+
+    internal static bool CanLevelUp() => crystalCount >= GetLevelUpCost();
+
+    internal static void TryLevelUp()
+    {
+        var cost = GetLevelUpCost();
+        if (crystalCount < cost) return;
+        crystalCount -= cost;
+        playerUpgradeLevel += 1;
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerHp + playerMaxHp / 10, playerMaxHp); // 升级顺便回 10% 血
+        TrySave();
+    }
+
+
+    internal static void DrawPlayer(Canvas target, long nowMs)
+    {
+        var offset = GetPlayerOffset(nowMs);
+        var walkBob = phase == Phase.Walking
+            ? MathF.Sin(GetWalkProgress(nowMs) * MathF.PI * 6f) * 14f
+            : 0f;
+        target.DrawImage(PlayerImage, PlayerImageX + offset.X, PlayerImageY + offset.Y + walkBob, PlayerImageWidth, PlayerImageHeight);
+
+        // 主角生命条
+        const float barX = 455f;
+        const float barY = 1242f;
+        const float barWidth = 200f;
+        const float barHeight = 16f;
+        target.FillPaint = PaperPaint;
+        target.FillRectangle(barX, barY, barWidth, barHeight);
+        if (playerHp > 0)
+        {
+            target.FillPaint = InkPaint;
+            target.FillRectangle(barX, barY, barWidth * playerHp / playerMaxHp, barHeight);
+        }
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 2f;
+        target.StrokeRectangle(barX, barY, barWidth, barHeight);
+
+        DrawText(target, "生命 " + playerHp + "/" + playerMaxHp, DesignWidth / 2f, StatsTextY, 28f, Ink);
+    }
+
+
+    /// <summary>无装备攻击时主角撞向怪物；装备新手剑时第二段与剑一起撞向怪物，回收时一起返回。</summary>
+    internal static PointF GetPlayerOffset(long nowMs)
+    {
+        if (phase != Phase.Attacking || attackTarget is null)
+        {
+            return default;
+        }
+
+        if (attackWeapon is null)
+        {
+            var progress = Math.Clamp((nowMs - attackStartedMs) / (float)AttackDurationMs, 0f, 1f);
+            var strength = MathF.Sin(MathF.PI * progress);
+            return new PointF(
+                (attackTarget.CenterX - PlayerCenterX) * strength,
+                (MonsterCenterY - PlayerCenterY) * strength);
+        }
+
+        if (attackWeapon == MagicWand || attackWeapon == Pistol)
+        {
+            // 远程武器在原地施法/射击，主角保持不动。
+            return default;
+        }
+
+        var swordProgress = GetAttackProgress(nowMs);
+        float swordStrength;
+        if (swordProgress < SwordFirstEndProgress)
+        {
+            swordStrength = 0f;
+        }
+        else if (swordProgress < SwordImpactProgress)
+        {
+            swordStrength = SmoothStep(
+                (swordProgress - SwordFirstEndProgress) / (SwordImpactProgress - SwordFirstEndProgress));
+        }
+        else
+        {
+            swordStrength = 1f - SmoothStep(Math.Clamp(
+                (swordProgress - SwordImpactProgress) / (SwordReturnEndProgress - SwordImpactProgress),
+                0f,
+                1f));
+        }
+
+        return new PointF(
+            (attackTarget.CenterX - PlayerCenterX) * swordStrength,
+            (MonsterCenterY - PlayerCenterY) * swordStrength);
+    }
+}
+#endif
