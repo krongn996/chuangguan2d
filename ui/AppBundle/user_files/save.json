@@ -20,33 +20,39 @@
     105,
     106,
     107,
-    108
+    108,
+    109,
+    200,
+    201,
+    202,
+    203
   ],
   "chapter": 1,
-  "levelIndex": 0,
-  "coinCount": 1030192,
+  "levelIndex": 9,
+  "coinCount": 1692541,
   "diamondCount": 0,
-  "crystalCount": 1,
-  "playerAttack": 833,
-  "playerMaxHp": 4164,
-  "playerHp": 4124,
+  "crystalCount": 0,
+  "playerUpgradeLevel": 3,
+  "playerAttack": 6029,
+  "playerMaxHp": 30150,
+  "playerHp": 30108,
   "enhanceGuideDone": true,
-  "levelLocked": true,
-  "maxUnlockedLevel": 9,
+  "levelLocked": false,
+  "maxUnlockedLevel": 10,
   "weaponEnhanceLevels": {
-    "10001": 79,
-    "10002": 67,
-    "10003": 49
+    "10001": 118,
+    "10002": 102,
+    "10003": 108
   },
   "weaponGrades": {
-    "10001": 1,
+    "10001": 2,
     "10002": 2,
-    "10003": 1
+    "10003": 2
   },
   "equippedWeaponIds": [
     10002,
-    null,
-    null,
+    10001,
+    10003,
     null,
     null
   ],
@@ -56,19 +62,24 @@
     10003
   ],
   "slotAmplifyLevels": [
-    0,
+    5,
     0,
     0,
     0,
     0
   ],
-  "amplifyCrystalCount": 1,
+  "amplifyCrystalCount": 8,
   "skipChestAnimation": true,
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10003": 228,
-    "10002": 113,
-    "10001": 196
+    "10003": 457,
+    "10002": 432,
+    "10001": 431
+  },
+  "mineDungeonLevel": 13,
+  "chapterProgress": {
+    "2": 4,
+    "3": 0
   }
 }

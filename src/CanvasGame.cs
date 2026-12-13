@@ -105,6 +105,14 @@ public sealed class CanvasGame : IGameClass
         public float Height { get; init; }
     }
 
+    // 怪物源图像素尺寸：绘制时保持 renderW = MonsterWidth * RenderScale 不变，
+    // 仅按比例推导 renderH，避免宽图（如金矿中图 565x298，原比例 1.90 被压成 1.44）垂直变形。
+    private const float SlimeImgW = 514f, SlimeImgH = 367f;
+    private const float GoldSmallImgW = 408f, GoldSmallImgH = 274f;
+    private const float GoldMediumImgW = 565f, GoldMediumImgH = 298f;
+    private const float GoldLargeImgW = 653f, GoldLargeImgH = 394f;
+    private const float GoldHugeImgW = 782f, GoldHugeImgH = 527f;
+
     private sealed class Monster
     {
         public float CenterX { get; init; }
@@ -113,6 +121,9 @@ public sealed class CanvasGame : IGameClass
         public GameCore.ResourceType.Image Image { get; init; } = SlimeImage;
         /// <summary>渲染尺寸倍率：金矿按小/中/大/巨逐级放大。</summary>
         public float RenderScale { get; init; } = 1f;
+        /// <summary>源图像素宽高：等比推导 renderH，避免怪物被拉伸。默认史莱姆尺寸。</summary>
+        public float ImgW { get; init; } = SlimeImgW;
+        public float ImgH { get; init; } = SlimeImgH;
         public int Attack { get; init; } = SlimeAttack;
         public int MaxHp { get; init; } = SlimeMaxHp;
         public int Hp { get; set; } = SlimeMaxHp;
@@ -157,15 +168,18 @@ public sealed class CanvasGame : IGameClass
         // 解锁条件：0=默认解锁；1=通关指定关卡（levelClearRequirement 为 章节*100+关卡序号，如 108=1-8）。
         public int UnlockType { get; init; }
         public int UnlockArg { get; init; }
+        // 原图像素尺寸：等比 contain 绘制用，避免把皮肤拉长变形。
+        public float ImgW { get; init; }
+        public float ImgH { get; init; }
     }
-    // 5 个可选皮肤：4 主角默认解锁 + 魔法少女通关 1-8 解锁。
+    // 5 个可选皮肤：4 主角默认解锁 + 魔法少女通关 1-8 解锁。ImgW/ImgH 为实测原图像素。
     private static readonly AvatarDef[] AvatarList =
     {
-        new() { Id = 0, DisplayName = "形象1", Image = PlayerImage001, UnlockType = 0 },
-        new() { Id = 1, DisplayName = "形象2", Image = PlayerImage002, UnlockType = 0 },
-        new() { Id = 2, DisplayName = "形象3", Image = PlayerImage003, UnlockType = 0 },
-        new() { Id = 3, DisplayName = "形象4", Image = PlayerImage004, UnlockType = 0 },
-        new() { Id = 4, DisplayName = "魔法少女", Image = MagicGirlImage, UnlockType = 1, UnlockArg = 105 },
+        new() { Id = 0, DisplayName = "形象1", Image = PlayerImage001, UnlockType = 0, ImgW = 435f, ImgH = 613f },
+        new() { Id = 1, DisplayName = "形象2", Image = PlayerImage002, UnlockType = 0, ImgW = 431f, ImgH = 564f },
+        new() { Id = 2, DisplayName = "形象3", Image = PlayerImage003, UnlockType = 0, ImgW = 349f, ImgH = 570f },
+        new() { Id = 3, DisplayName = "形象4", Image = PlayerImage004, UnlockType = 0, ImgW = 429f, ImgH = 566f },
+        new() { Id = 4, DisplayName = "魔法少女", Image = MagicGirlImage, UnlockType = 1, UnlockArg = 105, ImgW = 427f, ImgH = 545f },
     };
     // 兼容旧引用：PlayerImages 等价于 AvatarList.Select(a => a.Image)。
     private static readonly GameCore.ResourceType.Image[] PlayerImages = AvatarList.Select(a => a.Image).ToArray();
@@ -195,6 +209,7 @@ public sealed class CanvasGame : IGameClass
     // 增幅水晶：首次通关尾号为 5 或 0 的关卡获得，用于给装备栏加点增幅。
     private static readonly GameCore.ResourceType.Image AmplifyCrystalImage = new("image/pic/common/zfsj.png");
     private static readonly GameCore.ResourceType.Image AmplifyEntryImage = new("image/pic/common/zfrk.png");
+    private static readonly GameCore.ResourceType.Image LevelUpIcon = new("image/pic/common/jssj.png");
     private static readonly GameCore.ResourceType.Image SettingsImage = new("image/pic/common/set.png");
     private static readonly GameCore.ResourceType.Image[] ButtonIcons = { GearIcon, HomeIcon, MapIcon };
     // —— 世界地图面板素材（放在 ui/image/pic/ 根目录）——
@@ -726,6 +741,7 @@ public sealed class CanvasGame : IGameClass
     private static float enhanceDragStartY;
     // 增幅面板：给装备栏分配增幅水晶点数。
     private static bool amplifyOpen;
+    private static bool levelUpOpen;
     private static int amplifyCrystalCount;
     // 5 个装备栏各自的增幅等级（每级 +10%），总和不能超过增幅水晶数量。
     private static readonly int[] slotAmplifyLevels = new int[5];
@@ -737,8 +753,14 @@ public sealed class CanvasGame : IGameClass
     private static int enhanceSelectedMultiplier = 1;
     // 主按钮右半被点中展开倍率竖列（1-1 之后、非引导阶段才允许展开）。
     private static bool enhanceMultiplierExpanded;
-    // 强化面板 Tab：0 = 强化（Enhance），1 = 升阶（GradeUp）。
+    // 强化面板 Tab：0 = 强化，1 = 升阶。
     private static int enhanceTab;
+    // 角色升级等级（每级 +10% 总属性，消耗递增）。0 = 未升级。
+    private static int playerUpgradeLevel;
+    // 对外展示的主角等级 = 升级次数 + 1（初始 1 级）。个人信息面板与升级面板共用此值，升级后同步更新。
+    private static int PlayerDisplayLevel => playerUpgradeLevel + 1;
+    // 升级消耗突破水晶：初始 1 个，每 5 级 +1 个。
+    private static int GetLevelUpCost() => playerUpgradeLevel / 5 + 1;
     // 升阶消耗碎片计算：G=武器品阶，L=人物等级。
     private static int GetGradeUpCost(int weaponGrade)
     {
@@ -1001,6 +1023,14 @@ public sealed class CanvasGame : IGameClass
                 2 => 1.15f,
                 _ => 1.35f,
             };
+            // 每种金矿的源图尺寸：用于等比推导渲染高度，避免宽图被垂直压缩。
+            var (goldImgW, goldImgH) = tier switch
+            {
+                0 => (GoldSmallImgW, GoldSmallImgH),
+                1 => (GoldMediumImgW, GoldMediumImgH),
+                2 => (GoldLargeImgW, GoldLargeImgH),
+                _ => (GoldHugeImgW, GoldHugeImgH),
+            };
             // long 计算后封顶，避免高关卡左移溢出。
             var goldHp = levelIndex >= 28
                 ? int.MaxValue
@@ -1011,6 +1041,8 @@ public sealed class CanvasGame : IGameClass
                 {
                     CenterX = MonsterCentersX[i],
                     Image = goldImage,
+                    ImgW = goldImgW,
+                    ImgH = goldImgH,
                     RenderScale = goldScale,
                     Attack = GoldAttack,
                     MaxHp = goldHp,
@@ -1654,6 +1686,7 @@ public sealed class CanvasGame : IGameClass
         coinCount = 0;
         diamondCount = 0;
         crystalCount = 0;
+        playerUpgradeLevel = 0;
         weaponShardCounts.Clear();
         // 所有武器强化等级一次性清回初始值（避免新增武器时漏加）。
         foreach (var w in AllWeapons)
@@ -1741,6 +1774,7 @@ public sealed class CanvasGame : IGameClass
         public long coinCount;
         public int diamondCount;
         public int crystalCount;
+        public int playerUpgradeLevel;
         public int playerAttack;
         public int playerMaxHp;
         public int playerHp;
@@ -1781,6 +1815,7 @@ public sealed class CanvasGame : IGameClass
             coinCount = coinCount,
             diamondCount = diamondCount,
             crystalCount = crystalCount,
+            playerUpgradeLevel = playerUpgradeLevel,
             playerAttack = playerAttack,
             playerMaxHp = playerMaxHp,
             playerHp = playerHp,
@@ -1838,6 +1873,7 @@ public sealed class CanvasGame : IGameClass
         coinCount = data.coinCount;
         diamondCount = data.diamondCount;
         crystalCount = data.crystalCount;
+        playerUpgradeLevel = data.playerUpgradeLevel;
         playerAttack = data.playerAttack == 0 ? BasePlayerAttack : data.playerAttack;
         playerMaxHp = data.playerMaxHp == 0 ? BasePlayerMaxHp : data.playerMaxHp;
         playerHp = Math.Clamp(data.playerHp, 0, playerMaxHp);
@@ -2108,6 +2144,14 @@ public sealed class CanvasGame : IGameClass
             maxHp += GetEffectiveMaxHpBonus(weapon, i);
         }
 
+        // 角色升级加成：每级 +10% 总属性（乘算，与武器/强化加成叠加）。
+        if (playerUpgradeLevel > 0)
+        {
+            var mult = 1f + playerUpgradeLevel * 0.1f;
+            attack = (int)Math.Round(attack * mult);
+            maxHp = (int)Math.Round(maxHp * mult);
+        }
+
         playerAttack = attack;
         playerMaxHp = maxHp;
         playerHp = Math.Min(playerHp, playerMaxHp);
@@ -2219,6 +2263,12 @@ public sealed class CanvasGame : IGameClass
         if (profileOpen)
         {
             HandleProfilePressed(target, e, x, y);
+            return;
+        }
+
+        if (levelUpOpen)
+        {
+            HandleLevelUpPressed(x, y);
             return;
         }
 
@@ -2509,6 +2559,12 @@ public sealed class CanvasGame : IGameClass
             return;
         }
 
+        if (HitTestLevelUpFunctionButton(x, y))
+        {
+            OpenLevelUp();
+            return;
+        }
+
         // 在背包区域内按住，开始拖动滚动。
         if (x >= ProfileBackpackX && x <= ProfileBackpackX + ProfileBackpackWidth &&
             y >= ProfileBackpackY && y <= ProfileBackpackY + ProfileBackpackHeight)
@@ -2662,6 +2718,7 @@ public sealed class CanvasGame : IGameClass
         profileDragging = false;
         settingsOpen = false;
         enhanceOpen = true;
+        enhanceTab = 0; // 默认打开强化 Tab（0 = 强化）
         enhanceDragging = false;
         enhanceMultiplierExpanded = false;
         if (!CanShowBatchButtons) enhanceSelectedMultiplier = 1;
@@ -2736,12 +2793,13 @@ public sealed class CanvasGame : IGameClass
                 if (x >= tabEnhanceCenter - 40f && x <= tabEnhanceCenter + 40f)
                 {
                     enhanceTab = 0;
+                    enhanceMultiplierExpanded = false;
                     return;
                 }
                 if (x >= tabGradeCenter - 40f && x <= tabGradeCenter + 40f)
                 {
                     enhanceTab = 1;
-                    enhanceMultiplierExpanded = false; // 切 Tab 时收起倍率菜单
+                    enhanceMultiplierExpanded = false;
                     return;
                 }
             }
@@ -3207,6 +3265,10 @@ public sealed class CanvasGame : IGameClass
                 DrawEnhanceConfirmGuide(target);
             }
         }
+        else if (levelUpOpen)
+        {
+            DrawLevelUpPanel(target);
+        }
         else if (amplifyOpen)
         {
             DrawAmplifyPanel(target);
@@ -3258,6 +3320,9 @@ public sealed class CanvasGame : IGameClass
 
     private static void DrawScene(Canvas target, long nowMs)
     {
+        // 任意面板打开时不绘制场景装饰，让弹窗看起来更干净。
+        if (AnyOverlayOpen) return;
+
         DrawDecorations(target, nowMs);
         // 第 1 章起主界面左右两条功能栏。
         DrawSideBars(target);
@@ -3324,9 +3389,12 @@ public sealed class CanvasGame : IGameClass
     /// 顶部栏是否在帧末单独绘制：常规玩法阶段全部单独绘制；
     /// 有全屏弹窗、面板或引导滤镜时保持原位绘制，沿用原来的压暗效果。
     /// </summary>
+    private static bool AnyOverlayOpen =>
+        profileOpen || enhanceOpen || settingsOpen || amplifyOpen || levelUpOpen || mapOpen;
+
     private static bool ShouldDrawTopBarLate()
     {
-        if (profileOpen || enhanceOpen || settingsOpen || amplifyOpen || mapOpen)
+        if (AnyOverlayOpen)
         {
             return false;
         }
@@ -3434,7 +3502,7 @@ public sealed class CanvasGame : IGameClass
     /// <summary>第 1 章起主界面左右两条功能栏：完全透明，只保留图标与文字。</summary>
     private static void DrawSideBars(Canvas target)
     {
-        if (chapter < 1)
+        if (chapter < 1 || AnyOverlayOpen)
         {
             return;
         }
@@ -3493,7 +3561,7 @@ public sealed class CanvasGame : IGameClass
         // 文字在勾选框右侧到面板内边距之间居中。
         var labelCenterX = (SettingsCheckboxX + SettingsCheckboxSize + 24f +
                             (SettingsPanelX + SettingsPanelWidth - 60f)) / 2f;
-        DrawText(target, "跳过宝箱动画", labelCenterX, SettingsCheckboxY + SettingsCheckboxSize / 2f, 36f, Ink);
+        DrawInkCenteredText(target, "跳过宝箱动画", labelCenterX, SettingsCheckboxY + SettingsCheckboxSize / 2f, 36f, Ink);
         DrawText(
             target,
             "开启后不播放宝箱动画，奖励直接入包",
@@ -3724,6 +3792,17 @@ public sealed class CanvasGame : IGameClass
         return -MonsterExitDistance * progress * progress;
     }
 
+    /// <summary>
+    /// 怪物实际绘制/命中尺寸：保持宽度 = MonsterWidth * RenderScale 不变（不影响横向布局），
+    /// 高度按源图比例推导，避免怪物被拉伸变形。绘制与命中判定必须共用此结果。
+    /// </summary>
+    private static (float W, float H) GetMonsterRenderSize(Monster monster)
+    {
+        var w = MonsterWidth * monster.RenderScale;
+        var h = MonsterWidth * (monster.ImgH / monster.ImgW) * monster.RenderScale;
+        return (w, h);
+    }
+
     /// <summary>点击怪物图标的命中判定，返回存活怪物索引；未命中返回 -1。</summary>
     private static int HitTestMonster(float x, float y)
     {
@@ -3737,8 +3816,7 @@ public sealed class CanvasGame : IGameClass
             }
 
             var offset = GetMonsterDropOffset(i, nowMs) + GetMonsterExitOffset(i, nowMs);
-            var hitW = MonsterWidth * monster.RenderScale;
-            var hitH = MonsterHeight * monster.RenderScale;
+            var (hitW, hitH) = GetMonsterRenderSize(monster);
             var left = monster.CenterX - hitW / 2f;
             var top = MonsterCenterY - hitH / 2f + offset;
             if (x >= left && x <= left + hitW &&
@@ -3760,8 +3838,7 @@ public sealed class CanvasGame : IGameClass
             var shakeX = GetMonsterShakeOffset(monster, nowMs);
             if (monster.IsAlive)
             {
-                var renderW = MonsterWidth * monster.RenderScale;
-                var renderH = MonsterHeight * monster.RenderScale;
+                var (renderW, renderH) = GetMonsterRenderSize(monster);
                 var x = monster.CenterX - renderW / 2f + shakeX;
                 var y = MonsterCenterY - renderH / 2f + dropOffset;
                 target.DrawImage(monster.Image, x, y, renderW, renderH);
@@ -3786,7 +3863,7 @@ public sealed class CanvasGame : IGameClass
                 {
                     const float markerWidth = 64f;
                     const float markerHeight = 44f;
-                    var markerBottom = MonsterCenterY - MonsterHeight * monster.RenderScale / 2f + dropOffset - 16f;
+                    var markerBottom = MonsterCenterY - renderH / 2f + dropOffset - 16f;
                     target.FillPaint = InkPaint;
                     target.FillTriangle(
                         monster.CenterX + shakeX - markerWidth / 2f,
@@ -4564,24 +4641,41 @@ public sealed class CanvasGame : IGameClass
     }
 
     /// <summary>个人信息面板里武器栏下方的独立功能按钮栏：4 个圆均匀分布，
-    /// 第一个是「增幅」，其余 3 个占位便于后续扩展。</summary>
+    /// 0 = 增幅，1 = 升级，其余占位便于后续扩展。</summary>
     private static void DrawProfileFunctionBar(Canvas target)
     {
-        var panelInnerLeft = ProfilePanelX + ProfileFunctionButtonInnerPadX;
-        var panelInnerRight = ProfilePanelX + ProfilePanelWidth - ProfileFunctionButtonInnerPadX;
-        var usable = panelInnerRight - panelInnerLeft;
-        var step = usable / ProfileFunctionButtonCount;
-        var cx = panelInnerLeft + step * 0.5f;
-        var cy = ProfileFunctionButtonCenterY;
-
-        target.FillPaint = PaperPaint;
-        target.FillCircle(cx, cy, ProfileFunctionButtonRadius);
-
         const float iconSize = 84f * 1.8f;
-        target.DrawImage(AmplifyEntryImage, cx - iconSize / 2f, cy - iconSize / 2f, iconSize, iconSize);
+        float cy = ProfileFunctionButtonCenterY;
 
-        var labelY = cy + ProfileFunctionButtonRadius + 28f;
-        DrawText(target, "增幅", cx, labelY, 32f, amplifyCrystalCount > 0 ? Ink : Muted);
+        // 0 = 增幅。
+        {
+            var cx = GetProfileFunctionButtonCenterX(0);
+            target.FillPaint = PaperPaint;
+            target.FillCircle(cx, cy, ProfileFunctionButtonRadius);
+            target.DrawImage(AmplifyEntryImage, cx - iconSize / 2f, cy - iconSize / 2f, iconSize, iconSize);
+            var labelY = cy + ProfileFunctionButtonRadius + 28f;
+            DrawText(target, "增幅", cx, labelY, 32f, amplifyCrystalCount > 0 ? Ink : Muted);
+        }
+
+        // 1 = 升级。
+        {
+            var cx = GetProfileFunctionButtonCenterX(1);
+            target.FillPaint = PaperPaint;
+            target.FillCircle(cx, cy, ProfileFunctionButtonRadius);
+            target.DrawImage(LevelUpIcon, cx - iconSize / 2f, cy - iconSize / 2f, iconSize, iconSize);
+            var labelY = cy + ProfileFunctionButtonRadius + 28f;
+            DrawText(target, "升级", cx, labelY, 32f, Ink);
+        }
+    }
+
+    private static bool HitTestAmplifyFunctionButton(float x, float y)
+    {
+        return IsInsideCircle(x, y, GetProfileFunctionButtonCenterX(0), ProfileFunctionButtonCenterY, ProfileFunctionButtonRadius);
+    }
+
+    private static bool HitTestLevelUpFunctionButton(float x, float y)
+    {
+        return IsInsideCircle(x, y, GetProfileFunctionButtonCenterX(1), ProfileFunctionButtonCenterY, ProfileFunctionButtonRadius);
     }
 
     /// <summary>辅助：第 i 个功能按钮的中心 X（0 = 增幅）。</summary>
@@ -4592,11 +4686,6 @@ public sealed class CanvasGame : IGameClass
         var usable = panelInnerRight - panelInnerLeft;
         var step = usable / ProfileFunctionButtonCount;
         return panelInnerLeft + step * (i + 0.5f);
-    }
-
-    private static bool HitTestAmplifyFunctionButton(float x, float y)
-    {
-        return IsInsideCircle(x, y, GetProfileFunctionButtonCenterX(0), ProfileFunctionButtonCenterY, ProfileFunctionButtonRadius);
     }
 
     private static void OpenAmplify()
@@ -4611,6 +4700,40 @@ public sealed class CanvasGame : IGameClass
         amplifyOpen = false;
         // 增幅面板从个人信息打开，关闭后返回个人信息。
         profileOpen = true;
+    }
+
+    private static void OpenLevelUp()
+    {
+        profileOpen = false;
+        enhanceOpen = false;
+        amplifyOpen = false;
+        levelUpOpen = true;
+    }
+
+    private static void CloseLevelUp()
+    {
+        levelUpOpen = false;
+        // 升级面板从个人信息打开，关闭后返回个人信息。
+        profileOpen = true;
+    }
+
+    private static void HandleLevelUpPressed(float x, float y)
+    {
+        // 关闭按钮（×）或面板外区域。
+        if (IsInsideCircle(x, y, LevelUpPanelCloseCenterX, LevelUpPanelCloseCenterY, LevelUpPanelCloseHitR) ||
+            x < LevelUpPanelX || x > LevelUpPanelX + LevelUpPanelWidth ||
+            y < LevelUpPanelY || y > LevelUpPanelY + LevelUpPanelHeight)
+        {
+            CloseLevelUp();
+            return;
+        }
+
+        // 确认按钮。
+        if (x >= LevelUpConfirmX && x <= LevelUpConfirmX + LevelUpConfirmW &&
+            y >= LevelUpConfirmY && y <= LevelUpConfirmY + LevelUpConfirmH)
+        {
+            TryLevelUp();
+        }
     }
 
     /// <summary>形象选择弹窗：列出全部皮肤，已解锁可点击切换，未解锁显示 lock2 覆盖层。</summary>
@@ -4643,17 +4766,12 @@ public sealed class CanvasGame : IGameClass
             target.StrokeRoundedRectangle(slotX, slotY, AvatarPickerSlotSize, AvatarPickerSlotSize, 12f);
 
             var def = AvatarList[i];
-            var scale = Math.Min(
-                (AvatarPickerSlotSize - 24f) / PlayerImageWidth,
-                (AvatarPickerSlotSize - 24f) / PlayerImageHeight);
-            var w = PlayerImageWidth * scale;
-            var h = PlayerImageHeight * scale;
-            target.DrawImage(
-                def.Image,
-                slotX + (AvatarPickerSlotSize - w) / 2f,
-                slotY + (AvatarPickerSlotSize - h) / 2f,
-                w,
-                h);
+            // 每张皮肤按自身原图比例等比 contain，避免非默认皮肤被写死比例拉长。
+            DrawImageContain(target, def.Image, def.ImgW, def.ImgH,
+                slotX + AvatarPickerSlotSize / 2f,
+                slotY + AvatarPickerSlotSize / 2f,
+                AvatarPickerSlotSize - 24f,
+                AvatarPickerSlotSize - 24f);
 
             if (!unlocked)
             {
@@ -4712,7 +4830,7 @@ public sealed class CanvasGame : IGameClass
         target.StrokePaint = enabled ? InkPaint : MutedPaint;
         target.StrokeWidth = 4f;
         target.StrokeCircle(centerX, centerY, radius);
-        DrawText(target, text, centerX, centerY + 1f, radius * 1.6f, enabled ? Ink : Muted);
+        DrawInkCenteredText(target, text, centerX, centerY, radius * 1.6f, enabled ? Ink : Muted);
     }
 
     /// <summary>增幅面板：纵向 5 行 × 3 列，每行 [− 大圆 +] [Lv 小圆] [攻+血+ 文字]。</summary>
@@ -4842,21 +4960,16 @@ public sealed class CanvasGame : IGameClass
         // 关闭按钮
         DrawText(target, "×", ProfileCloseCenterX, ProfileCloseCenterY, 54f, Muted);
 
-        // 形象框：主角图片等比放入。
+        // 形象框：主角图片按当前皮肤原图比例等比放入，避免换肤时变形。
         target.StrokePaint = InkPaint;
         target.StrokeWidth = 4f;
         target.StrokeRectangle(ProfilePortraitX, ProfilePortraitY, ProfilePortraitWidth, ProfilePortraitHeight);
-        var portraitScale = Math.Min(
-            (ProfilePortraitWidth - 24f) / PlayerImageWidth,
-            (ProfilePortraitHeight - 24f) / PlayerImageHeight);
-        var portraitWidth = PlayerImageWidth * portraitScale;
-        var portraitHeight = PlayerImageHeight * portraitScale;
-        target.DrawImage(
-            PlayerImage,
-            ProfilePortraitX + (ProfilePortraitWidth - portraitWidth) / 2f,
-            ProfilePortraitY + (ProfilePortraitHeight - portraitHeight) / 2f,
-            portraitWidth,
-            portraitHeight);
+        var curAvatar = AvatarList[playerImageIndex];
+        DrawImageContain(target, PlayerImage, curAvatar.ImgW, curAvatar.ImgH,
+            ProfilePortraitX + ProfilePortraitWidth / 2f,
+            ProfilePortraitY + ProfilePortraitHeight / 2f,
+            ProfilePortraitWidth - 24f,
+            ProfilePortraitHeight - 24f);
 
         // 信息框：昵称、等级、攻击、生命。
         target.StrokePaint = InkPaint;
@@ -4871,7 +4984,7 @@ public sealed class CanvasGame : IGameClass
         DrawTextRight(target, FormatNumber(diamondCount), ProfilePanelX + 380f, ProfilePanelY + 26f, 30f, Ink);
 
         DrawText(target, "昵称：" + PlayerNickname, infoCenterX, ProfileInfoY + 150f, 36f, Ink);
-        DrawText(target, "等级：" + PlayerLevel, infoCenterX, ProfileInfoY + 205f, 30f, Ink);
+        DrawText(target, "等级：" + PlayerDisplayLevel, infoCenterX, ProfileInfoY + 205f, 30f, Ink);
         DrawText(target, "攻击：" + playerAttack, infoCenterX, ProfileInfoY + 250f, 30f, Ink);
         DrawText(target, "生命：" + playerMaxHp, infoCenterX, ProfileInfoY + 295f, 30f, Ink);
         DrawText(target, "点击查看详细属性", infoCenterX, ProfileInfoY + 340f, 24f, Muted);
@@ -5119,7 +5232,132 @@ public sealed class CanvasGame : IGameClass
         var canUp = CanGradeUp(w);
         target.FillPaint = canUp ? InkPaint : new SolidPaint(Color.FromArgb(140, 140, 140, 140));
         target.FillRoundedRectangle(btnX, btnY, btnW, btnH, 18f);
-        DrawText(target, "升阶", btnX + btnW / 2f, btnY + btnH / 2f + 2f, 38f, PaperPaint.Color);
+        DrawInkCenteredText(target, "升阶", btnX + btnW / 2f, btnY + btnH / 2f, 38f, PaperPaint.Color);
+    }
+
+    // —— 升级独立弹层 ——
+    // 纵向分布（面板 Y=120, H=1700, 底=1820）：
+    //   标题(250) → 主角形象(330-810) → Lv(880)
+    //   → 属性并排(950-1270) → 消耗(1380) → 确认按钮(1480-1576)
+    //   底部留 244f 呼吸，顶部标题距顶 130f 不挤
+    private const float LevelUpPanelX = 90f;
+    private const float LevelUpPanelY = 120f;
+    private const float LevelUpPanelWidth = 900f;
+    private const float LevelUpPanelHeight = 1700f;
+    private static float LevelUpPanelCloseCenterX => LevelUpPanelX + LevelUpPanelWidth - 56f;
+    private static float LevelUpPanelCloseCenterY => LevelUpPanelY + 56f;
+    private const float LevelUpPanelCloseHitR = 50f;
+    private const float LevelUpTitleY = LevelUpPanelY + 130f;
+    // 主角形象。
+    private const float LevelUpAvatarTop = LevelUpPanelY + 210f;
+    private const float LevelUpAvatarW = 360f;
+    private const float LevelUpAvatarH = 540f;
+    private const float LevelUpLvLabelY = LevelUpAvatarTop + LevelUpAvatarH + 70f;
+    // 两属性框：并排居中对称，间距自动均分；框内文字垂直居中。
+    private const float LevelUpStatW = 280f;
+    private const float LevelUpStatH = 360f;
+    private const float LevelUpStatTop = LevelUpLvLabelY + 70f;
+    private static float LevelUpStatGap => (LevelUpPanelWidth - LevelUpStatW * 2) / 3f;
+    private static float LevelUpStatLeftX => LevelUpPanelX + LevelUpStatGap;
+    private static float LevelUpStatRightX => LevelUpPanelX + LevelUpStatGap * 2 + LevelUpStatW;
+    private const float LevelUpConfirmW = 420f;
+    private const float LevelUpConfirmH = 96f;
+    private const float LevelUpConfirmY = LevelUpPanelY + 1450f;
+    private const float LevelUpConfirmX = LevelUpPanelX + (LevelUpPanelWidth - LevelUpConfirmW) / 2f;
+
+    private static bool CanLevelUp() => crystalCount >= GetLevelUpCost();
+    private static void TryLevelUp()
+    {
+        var cost = GetLevelUpCost();
+        if (crystalCount < cost) return;
+        crystalCount -= cost;
+        playerUpgradeLevel += 1;
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerHp + playerMaxHp / 10, playerMaxHp); // 升级顺便回 10% 血
+        TrySave();
+    }
+
+    private static void DrawLevelUpPanel(Canvas target)
+    {
+        // 背景遮罩。
+        target.FillPaint = new SolidPaint(Color.FromArgb(140, 0, 0, 0));
+        target.FillRectangle(0, 0, DesignWidth, DesignHeight);
+
+        // 面板。
+        target.FillPaint = PaperPaint;
+        target.FillRoundedRectangle(LevelUpPanelX, LevelUpPanelY, LevelUpPanelWidth, LevelUpPanelHeight, 30f);
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 6f;
+        target.StrokeRoundedRectangle(LevelUpPanelX, LevelUpPanelY, LevelUpPanelWidth, LevelUpPanelHeight, 30f);
+
+        // 标题 + 关闭 ×（用墨迹实测居中，任意分辨率严格居中，不依赖行盒换算）。
+        float panelCx = LevelUpPanelX + LevelUpPanelWidth / 2f;
+        DrawInkCenteredText(target, "角色升级", panelCx, LevelUpTitleY, 44f, Ink);
+        DrawInkCenteredText(target, "×", LevelUpPanelCloseCenterX, LevelUpPanelCloseCenterY, 54f, Muted);
+
+        // 主角形象：按当前皮肤原图比例等比 contain 绘制，绝不拉长变形。
+        var avatar = AvatarList[playerImageIndex];
+        float avatarCenterY = LevelUpAvatarTop + LevelUpAvatarH / 2f;
+        DrawImageContain(target, PlayerImage, avatar.ImgW, avatar.ImgH,
+            panelCx, avatarCenterY, LevelUpAvatarW, LevelUpAvatarH);
+
+        // Lv 标签（紧贴主角下方，显示主角等级=升级次数+1，初始 1）。
+        DrawInkCenteredText(target, $"Lv.{PlayerDisplayLevel}", panelCx, LevelUpLvLabelY, 40f, Ink);
+
+        // 当前属性框（左）。
+        float curX = LevelUpStatLeftX;
+        float curY = LevelUpStatTop;
+        float curCx = curX + LevelUpStatW / 2f;
+        target.StrokePaint = InkPaint;
+        target.StrokeWidth = 4f;
+        target.StrokeRoundedRectangle(curX, curY, LevelUpStatW, LevelUpStatH, 20f);
+        // 框内 4 行围绕框中心（curY+180）均匀分布：+70/+150/+220/+290，组中心=180。
+        DrawInkCenteredText(target, "当前属性", curCx, curY + 70f, 30f, Muted);
+        DrawInkCenteredText(target, $"攻击 {playerAttack}", curCx, curY + 150f, 40f, Ink);
+        DrawInkCenteredText(target, $"生命 {playerMaxHp}", curCx, curY + 220f, 40f, Ink);
+        DrawInkCenteredText(target, $"加成 +{playerUpgradeLevel * 10}%", curCx, curY + 290f, 28f, Muted);
+
+        // 升级后属性框（右）。
+        int nextLevel = playerUpgradeLevel + 1;
+        float nextMult = 1f + nextLevel * 0.1f;
+        float baseAttack = playerUpgradeLevel > 0 ? playerAttack / (1f + playerUpgradeLevel * 0.1f) : playerAttack;
+        float baseMaxHp = playerUpgradeLevel > 0 ? playerMaxHp / (1f + playerUpgradeLevel * 0.1f) : playerMaxHp;
+        int nextAttack = (int)Math.Round(baseAttack * nextMult);
+        int nextMaxHp = (int)Math.Round(baseMaxHp * nextMult);
+
+        float nX = LevelUpStatRightX;
+        float nCx = nX + LevelUpStatW / 2f;
+        target.StrokeRoundedRectangle(nX, curY, LevelUpStatW, LevelUpStatH, 20f);
+        DrawInkCenteredText(target, "升级后", nCx, curY + 70f, 30f, Muted);
+        DrawInkCenteredText(target, $"攻击 {nextAttack}", nCx, curY + 150f, 40f, Ink);
+        DrawInkCenteredText(target, $"生命 {nextMaxHp}", nCx, curY + 220f, 40f, Ink);
+        DrawInkCenteredText(target, $"加成 +{nextLevel * 10}%", nCx, curY + 290f, 28f, Muted);
+
+        // 两框中间箭头（与强化/升阶界面同款 EnhanceArrowImage，等比缩放嵌入间隙）。
+        float boxCenterY = curY + LevelUpStatH / 2f;
+        float arrowCx = (curX + LevelUpStatW + nX) / 2f;
+        const float arrowW = 100f;
+        const float arrowH = arrowW * 96f / 150f; // 与原 EnhanceArrowImage 150:96 同比例
+        target.DrawImage(EnhanceArrowImage, arrowCx - arrowW / 2f, boxCenterY - arrowH / 2f, arrowW, arrowH);
+
+        // 消耗突破水晶 + 持有量（紧贴按钮上方 100f，水平居中）。
+        var cost = GetLevelUpCost();
+        var ok = CanLevelUp();
+        DrawInkCenteredText(
+            target,
+            $"消耗 {cost} 突破水晶   持有 {crystalCount}",
+            panelCx,
+            LevelUpConfirmY - 100f,
+            32f,
+            ok ? InkPaint.Color : Color.FromArgb(255, 200, 80, 80));
+
+        // 确认按钮（文字用墨迹居中，去掉 +2f 经验偏移）。
+        target.FillPaint = ok ? InkPaint : new SolidPaint(Color.FromArgb(140, 140, 140, 140));
+        target.FillRoundedRectangle(LevelUpConfirmX, LevelUpConfirmY, LevelUpConfirmW, LevelUpConfirmH, 18f);
+        DrawInkCenteredText(target, "升级",
+            LevelUpConfirmX + LevelUpConfirmW / 2f,
+            LevelUpConfirmY + LevelUpConfirmH / 2f,
+            38f, PaperPaint.Color);
     }
 
     /// <summary>升阶面板的武器品阶+属性框：与 DrawEnhanceBox 同款布局/尺寸。next=false=当前，next=true=升阶后。</summary>
@@ -5136,7 +5374,7 @@ public sealed class CanvasGame : IGameClass
 
         if (w == null)
         {
-            DrawText(target, "选择武器", boxX + boxW / 2f, boxY + boxH / 2f, 30f, Muted);
+            DrawInkCenteredText(target, "选择武器", boxX + boxW / 2f, boxY + boxH / 2f, 30f, Muted);
             return;
         }
 
@@ -5258,8 +5496,8 @@ public sealed class CanvasGame : IGameClass
 
         var color = hasWeapon ? Ink : Muted;
         var midY = EnhanceConfirmY + EnhanceConfirmHeight / 2f;
-        DrawText(target, "强化", (EnhanceConfirmX + EnhanceConfirmMidX) / 2f, midY, 30f, color);
-        DrawText(target, multLabel, (EnhanceConfirmMidX + EnhanceConfirmX + EnhanceConfirmWidth) / 2f, midY, 28f, color);
+        DrawInkCenteredText(target, "强化", (EnhanceConfirmX + EnhanceConfirmMidX) / 2f, midY, 30f, color);
+        DrawInkCenteredText(target, multLabel, (EnhanceConfirmMidX + EnhanceConfirmX + EnhanceConfirmWidth) / 2f, midY, 28f, color);
     }
 
     /// <summary>倍率菜单：MAX / x100 / x10 / x1，向上堆叠贴主按钮右半。所有档位始终可选。</summary>
@@ -5282,7 +5520,7 @@ public sealed class CanvasGame : IGameClass
             target.StrokeWidth = selected ? 4f : 3f;
             target.StrokeRoundedRectangle(EnhanceMenuX, top, EnhanceMenuWidth, EnhanceMenuBtnH, 6f);
 
-            DrawText(target, labels[i],
+            DrawInkCenteredText(target, labels[i],
                 EnhanceMenuX + EnhanceMenuWidth / 2f,
                 top + EnhanceMenuBtnH / 2f,
                 22f, hasWeapon ? Ink : Muted);
@@ -5612,7 +5850,7 @@ public sealed class CanvasGame : IGameClass
         target.StrokePaint = InkPaint;
         target.StrokeWidth = 5f;
         target.StrokeRoundedRectangle(x, WeaponInfoButtonY, WeaponInfoButtonWidth, WeaponInfoButtonHeight, 16f);
-        DrawText(target, text, x + WeaponInfoButtonWidth / 2f, WeaponInfoButtonY + WeaponInfoButtonHeight / 2f, 36f, Ink);
+        DrawInkCenteredText(target, text, x + WeaponInfoButtonWidth / 2f, WeaponInfoButtonY + WeaponInfoButtonHeight / 2f, 36f, Ink);
     }
 
     /// <summary>更换装备弹窗：列出背包里未装备的武器，点击即装备到目标槽位。</summary>
@@ -5875,6 +6113,20 @@ public sealed class CanvasGame : IGameClass
         var inkCenterOffset = metrics.bounds.Top + metrics.bounds.Height / 2f;
         target.TextAlign = TextAlign.Center;
         target.DrawText(centerX, centerY - inkCenterOffset, text);
+    }
+
+    /// <summary>
+    /// 等比 contain 绘制图片：在以 (centerX, centerY) 为中心的 maxW×maxH 框内，
+    /// 按原图比例 imgW:imgH 缩放后居中绘制，绝不拉长变形。任意分辨率/缩放比例下比例恒定。
+    /// </summary>
+    private static void DrawImageContain(Canvas target, GameCore.ResourceType.Image image,
+        float imgW, float imgH, float centerX, float centerY, float maxW, float maxH)
+    {
+        if (imgW <= 0f || imgH <= 0f) return;
+        float scale = Math.Min(maxW / imgW, maxH / imgH);
+        float drawW = imgW * scale;
+        float drawH = imgH * scale;
+        target.DrawImage(image, centerX - drawW / 2f, centerY - drawH / 2f, drawW, drawH);
     }
 
     private static void DrawText(Canvas target, string text, float x, float y, float fontSize, Color color)
