@@ -21,65 +21,170 @@
     106,
     107,
     108,
-    109,
     200,
     201,
     202,
-    203
+    203,
+    204,
+    205,
+    206,
+    207,
+    208,
+    209,
+    210,
+    211,
+    212
   ],
-  "chapter": 1,
-  "levelIndex": 9,
-  "coinCount": 2650213,
-  "diamondCount": 0,
-  "crystalCount": 0,
-  "playerUpgradeLevel": 3,
-  "playerAttack": 6029,
-  "playerMaxHp": 30150,
-  "playerHp": 22419,
+  "chapter": 2,
+  "levelIndex": 12,
+  "coinCount": 6953361,
+  "diamondCount": 9700,
+  "crystalCount": 26,
+  "playerUpgradeLevel": 25,
+  "playerAttack": 1227201,
+  "playerMaxHp": 4720005,
+  "playerHp": 453897,
   "enhanceGuideDone": true,
   "levelLocked": true,
-  "maxUnlockedLevel": 10,
+  "maxUnlockedLevel": 9,
+  "crystalMilestones": 4,
+  "fastestClearMs": {
+    "0": 10254,
+    "1": 2649,
+    "2": 3932,
+    "100": 1033,
+    "101": 1033,
+    "102": 1033,
+    "103": 2349,
+    "104": 2333,
+    "105": 3398,
+    "106": 2349,
+    "107": 3199,
+    "108": 4498,
+    "200": 2171,
+    "201": 3216,
+    "202": 4364,
+    "203": 2171,
+    "204": 2199,
+    "205": 2183,
+    "206": 2199,
+    "207": 2199,
+    "208": 2183,
+    "209": 3227,
+    "210": 3248,
+    "211": 3248,
+    "212": 3197
+  },
   "weaponEnhanceLevels": {
-    "10001": 118,
-    "10002": 102,
-    "10003": 108
+    "10001": 58,
+    "10002": 70,
+    "10003": 102,
+    "10009": 30,
+    "10008": 34,
+    "10007": 40,
+    "10004": 65,
+    "10005": 73,
+    "10006": 126
   },
   "weaponGrades": {
     "10001": 2,
     "10002": 2,
-    "10003": 2
+    "10003": 2,
+    "10009": 3,
+    "10008": 3,
+    "10007": 3,
+    "10004": 3,
+    "10005": 3,
+    "10006": 24
+  },
+  "weaponInfusionLevels": {
+    "10001": 0,
+    "10002": 0,
+    "10003": 0,
+    "10009": 3,
+    "10008": 3,
+    "10007": 0,
+    "10004": 0,
+    "10005": 0,
+    "10006": 24
+  },
+  "weaponInfusionPercents": {
+    "10001": 0,
+    "10002": 0,
+    "10003": 0,
+    "10009": 0,
+    "10008": 0,
+    "10007": 0,
+    "10004": 0,
+    "10005": 5.9,
+    "10006": 0
   },
   "equippedWeaponIds": [
     10002,
-    10001,
-    10003,
-    null,
-    null
+    10006,
+    10004,
+    10005,
+    10009
   ],
   "ownedWeaponIds": [
     10001,
     10002,
-    10003
+    10003,
+    10009,
+    10008,
+    10007,
+    10004,
+    10005,
+    10006
   ],
   "slotAmplifyLevels": [
-    5,
+    4,
     0,
     0,
     0,
     0
   ],
-  "amplifyCrystalCount": 9,
+  "amplifyCrystalCount": 0,
   "skipChestAnimation": true,
   "soundVolume": 80,
   "sfxVolume": 80,
   "weaponShardCounts": {
-    "10003": 464,
-    "10002": 436,
-    "10001": 440
+    "10003": 2,
+    "10001": 1,
+    "10002": 0,
+    "10009": 199,
+    "10008": 233,
+    "10007": 527,
+    "10004": 485,
+    "10005": 504,
+    "10006": 5918
   },
-  "mineDungeonLevel": 17,
+  "mineDungeonLevel": 19,
   "chapterProgress": {
-    "2": 4,
+    "2": 13,
     "3": 0
-  }
+  },
+  "nickname": "\u5988\u5988",
+  "userId": 100,
+  "nicknameFreeChangeUsed": true,
+  "mails": [
+    {
+      "Id": "m16708",
+      "Title": "\u6D4B\u8BD5\u8D44\u6E90\u8865\u7ED9",
+      "Body": "\u611F\u8C22\u53C2\u4E0E\u6D4B\u8BD5\uFF0C\u9644\u4EF6\u5956\u52B1\u8BF7\u5230\u90AE\u4EF6\u9886\u53D6\u3002",
+      "TimeText": "12-15 13:27",
+      "Diamonds": 10000,
+      "Crystals": 100,
+      "Shards": [
+        {
+          "WeaponId": 10006,
+          "Count": 10000
+        }
+      ],
+      "Claimed": true
+    }
+  ],
+  "redeemedCodes": [
+    "TEST2026"
+  ]
 }

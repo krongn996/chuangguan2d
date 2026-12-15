@@ -55,8 +55,12 @@ internal static class SaveSystem
             enhanceGuideDone = enhanceGuideDone,
             levelLocked = levelLocked,
             maxUnlockedLevel = maxUnlockedLevel,
+            crystalMilestones = crystalMilestones,
+            fastestClearMs = new Dictionary<int, long>(fastestClearMs),
             weaponEnhanceLevels = ownedEquipment.ToDictionary(w => w.Id, w => w.EnhanceLevel),
             weaponGrades = ownedEquipment.ToDictionary(w => w.Id, w => w.Grade),
+            weaponInfusionLevels = ownedEquipment.ToDictionary(w => w.Id, w => w.InfusionLevel),
+            weaponInfusionPercents = ownedEquipment.ToDictionary(w => w.Id, w => w.InfusionPercent),
             equippedWeaponIds = new int?[5],
             ownedWeaponIds = new HashSet<int>(),
             slotAmplifyLevels = new int[5],
@@ -67,6 +71,11 @@ internal static class SaveSystem
             weaponShardCounts = new Dictionary<int, int>(weaponShardCounts),
             mineDungeonLevel = mineDungeonLevel,
             chapterProgress = new Dictionary<int, int>(chapterProgress),
+            nickname = playerNickname,
+            userId = playerUserId,
+            nicknameFreeChangeUsed = nicknameFreeChangeUsed,
+            mails = new List<Mail>(mails),
+            redeemedCodes = new HashSet<string>(redeemedCodes),
         };
         for (var i = 0; i < equippedSlots.Length; i++)
         {
@@ -86,7 +95,8 @@ internal static class SaveSystem
 
     internal static void ApplySaveData(SaveData data)
     {
-        playerImageIndex = data.playerImageIndex < AvatarList.Length ? data.playerImageIndex : 1;
+        // 上下界都要校验：负数会让 PlayerImages[i] / AvatarList[i] 越界崩溃。
+        playerImageIndex = Math.Clamp(data.playerImageIndex, 0, AvatarList.Length - 1);
         unlockedAvatarIds.Clear();
         foreach (var id in data.unlockedAvatarIds) unlockedAvatarIds.Add(id);
         if (unlockedAvatarIds.Count == 0) { foreach (var id in new[] { 0, 1, 2, 3 }) unlockedAvatarIds.Add(id); }
@@ -114,12 +124,27 @@ internal static class SaveSystem
         enhanceGuideDone = data.enhanceGuideDone;
         levelLocked = data.levelLocked;
         maxUnlockedLevel = data.maxUnlockedLevel;
+        // 里程碑以「已发放数」和「按通关记录应得数」取大，兼容旧存档且避免重复补发。
+        crystalMilestones = Math.Max(data.crystalMilestones, clearedLevelFlags.Count(f => f / 100 >= 1) / 5);
+        fastestClearMs.Clear();
+        if (data.fastestClearMs != null)
+        {
+            foreach (var pair in data.fastestClearMs)
+            {
+                if (pair.Value > 0)
+                {
+                    fastestClearMs[pair.Key] = pair.Value;
+                }
+            }
+        }
         // 先清所有武器的强化等级（防止旧存档的武器在 ownedEquipment 之外也带着脏等级）。
         foreach (var w in AllWeapons)
         {
             w.EnhanceLevel = 0;
             w.EnhanceCost = EnhanceBaseCost;
             w.Grade = 0;
+            w.InfusionLevel = 0;
+            w.InfusionPercent = 0f;
         }
         // 恢复拥有的武器
         foreach (var id in data.ownedWeaponIds)
@@ -138,6 +163,17 @@ internal static class SaveSystem
             if (data.weaponGrades.TryGetValue(w.Id, out var g))
             {
                 w.Grade = g;
+            }
+            if (data.weaponInfusionLevels != null &&
+                data.weaponInfusionLevels.TryGetValue(w.Id, out var infusionLevel))
+            {
+                w.InfusionLevel = Math.Clamp(infusionLevel, 0, w.Grade);
+            }
+            if (w.InfusionLevel < w.Grade &&
+                data.weaponInfusionPercents != null &&
+                data.weaponInfusionPercents.TryGetValue(w.Id, out var infusionPercent))
+            {
+                w.InfusionPercent = Math.Clamp(infusionPercent, 0f, 99.9f);
             }
         }
         // 清装备槽，避免残留旧数据。
@@ -174,6 +210,30 @@ internal static class SaveSystem
             foreach (var kv in data.weaponShardCounts)
                 weaponShardCounts[kv.Key] = kv.Value;
         }
+        // 昵称与账号 ID：旧存档为空时由 EnsurePlayerIdentity 补齐。
+        playerNickname = data.nickname ?? "";
+        playerUserId = data.userId;
+        nicknameFreeChangeUsed = data.nicknameFreeChangeUsed;
+        // 邮件与已用兑换码：旧存档缺字段时保持为空列表。
+        mails.Clear();
+        if (data.mails != null)
+        {
+            foreach (var mail in data.mails)
+            {
+                if (mail != null)
+                {
+                    mails.Add(mail);
+                }
+            }
+        }
+        redeemedCodes.Clear();
+        if (data.redeemedCodes != null)
+        {
+            foreach (var code in data.redeemedCodes)
+            {
+                redeemedCodes.Add(code);
+            }
+        }
     }
 
 
@@ -204,7 +264,23 @@ internal static class SaveSystem
             var json = GameCore.Files.GameFiles.ReadAllText(SaveFilePath);
             if (string.IsNullOrWhiteSpace(json)) return false;
             var data = System.Text.Json.JsonSerializer.Deserialize<SaveData>(json, SaveJsonOptions);
-            if (data == null || data.Version != SaveDataVersion) return false;
+            if (data == null) return false;
+            // 版本不一致不再直接丢弃存档：旧档缺失的新字段由 SaveData 默认值补齐，
+            // 新档多余字段应被忽略，避免升级一次版本就把玩家进度清空。
+            if (data.Version != SaveDataVersion)
+            {
+                Game.Logger.LogWarning("存档版本不一致: " + data.Version + " -> " + SaveDataVersion + "，按兼容方式读取");
+                // 兼容读取前先备份原始存档，读写出错时仍可人工恢复。
+                try
+                {
+                    GameCore.Files.GameFiles.WriteAllText(SaveFilePath + ".bak", json);
+                }
+                catch (Exception backupEx)
+                {
+                    Game.Logger.LogWarning("存档备份失败: " + backupEx.Message);
+                }
+            }
+
             ApplySaveData(data);
             return true;
         }

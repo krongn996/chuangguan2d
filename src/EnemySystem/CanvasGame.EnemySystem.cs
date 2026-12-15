@@ -111,31 +111,19 @@ internal static class EnemySystem
         }
         else
         {
-            // 初始之地：每关 2 只史莱姆 + 中间 1 只精英，默认每关增长 60%，
-            // 每 5 关（第 5、10、15…关）这一步增长 100%。
-            var growth = 1.0;
-            for (var step = 1; step <= levelIndex; step++)
+            // 主线章节：每章一个生成器，新增章节只需在这里加 case，不再堆 if/else。
+            switch (chapter)
             {
-                growth *= step % ChapterOneGrowthMilestone == 0
-                    ? ChapterOneMilestoneGrowth
-                    : ChapterOneStatGrowth;
-            }
-
-            var slimeAttack = (int)Math.Round(ChapterOneSlimeAttack * growth, MidpointRounding.AwayFromZero);
-            var slimeMaxHp = (int)Math.Round(ChapterOneSlimeMaxHp * growth, MidpointRounding.AwayFromZero);
-            var eliteAttack = (int)Math.Round(ChapterOneEliteAttack * growth, MidpointRounding.AwayFromZero);
-            var eliteMaxHp = (int)Math.Round(ChapterOneEliteMaxHp * growth, MidpointRounding.AwayFromZero);
-            for (var i = 0; i < MonsterCentersX.Length; i++)
-            {
-                var isElite = i == 1;
-                monsters.Add(new Monster
-                {
-                    CenterX = MonsterCentersX[i],
-                    IsElite = isElite,
-                    Attack = isElite ? eliteAttack : slimeAttack,
-                    MaxHp = isElite ? eliteMaxHp : slimeMaxHp,
-                    Hp = isElite ? eliteMaxHp : slimeMaxHp,
-                });
+                case 1:
+                    BuildChapterOneSlimes();
+                    break;
+                case 2:
+                    BuildChapterTwoMonsters();
+                    break;
+                default:
+                    // 第 3~6 章尚未设计，暂用第 1 章阵容占位。
+                    BuildChapterOneSlimes();
+                    break;
             }
         }
         phase = Phase.Idle;
@@ -145,17 +133,100 @@ internal static class EnemySystem
             ? monsters[markedMonsterIndex]
             : null;
         attackImpactApplied = false;
+        poisonTickAtMs = 0;
+        playerBuffStartedMs.Clear();
+        nextPlayerBuffStartMs = 0L;
         damageNumbers.Clear();
         // 进入新一波怪物时回满血量。
         playerHp = playerMaxHp;
         // 每关都从第一个武器栏开始释放技能。
         usedThisCycle.Clear();
         weaponCursor = 0;
+        // 新关卡：清空效果类装备的运行时状态（先机临时效果、常驻效果）。
+        effectBuffRounds.Clear();
+        effectBurstStartedMs.Clear();
+        permanentEffectActive = false;
+        effectRoundStarted = false;
+        effectCastPending = false;
+        effectCastEndMs = 0L;
         nextAttackMs = Environment.TickCount64 + AutoAttackDelayMs;
     }
 
+    /// <summary>第 1 章「初始之地」：史莱姆家族，数值沿用原有成长曲线。</summary>
+    internal static void BuildChapterOneSlimes()
+    {
+        BuildMonsterLineup(SlimeSkins, ChapterOneSlimeAttack, ChapterOneSlimeMaxHp, ChapterOneEliteAttack, ChapterOneEliteMaxHp);
+    }
 
-    /// <summary>第 1 章击败单只怪物的金币：本关通关奖励的 20%，上下浮动 10%。</summary>
+    /// <summary>第 2 章：1-4 树精、5-9 狼，之后每 5 关交替循环。</summary>
+    internal static void BuildChapterTwoMonsters()
+    {
+        var skins = IsTreantLevel(levelIndex) ? TreantSkins : WolfSkins;
+        BuildMonsterLineup(skins, ChapterTwoSideAttack, ChapterTwoSideMaxHp, ChapterTwoMiddleAttack, ChapterTwoMiddleMaxHp);
+    }
+
+    /// <summary>第 2 章怪物家族：1-4 树精，5-9 狼，之后每 5 关轮换（树精/狼）。</summary>
+    private static bool IsTreantLevel(int index)
+    {
+        var levelNumber = index + 1;
+        if (levelNumber <= 4) return true;
+        return ((levelNumber - 5) / 5) % 2 == 1;
+    }
+
+    /// <summary>通用阵容生成：数值按关卡成长放缩，外观按关卡分段取 4 级皮肤阶梯（两侧=当前级，中间=下一级）。</summary>
+    internal static void BuildMonsterLineup(MonsterSkin[] skins, int sideAttack, int sideMaxHp, int middleAttack, int middleMaxHp)
+    {
+        // 默认每关增长 60%，每 5 关（第 5、10、15…关）这一步增长 100%。
+        var growth = 1.0;
+        for (var step = 1; step <= levelIndex; step++)
+        {
+            growth *= step % ChapterOneGrowthMilestone == 0
+                ? ChapterOneMilestoneGrowth
+                : ChapterOneStatGrowth;
+        }
+
+        var sideAtk = (int)Math.Round(sideAttack * growth, MidpointRounding.AwayFromZero);
+        var sideHp = (int)Math.Round(sideMaxHp * growth, MidpointRounding.AwayFromZero);
+        var midAtk = (int)Math.Round(middleAttack * growth, MidpointRounding.AwayFromZero);
+        var midHp = (int)Math.Round(middleMaxHp * growth, MidpointRounding.AwayFromZero);
+
+        // 皮肤分段：1-9 普通+精英 / 10-19 精英+王 / 20 起 王+皇帝。
+        var levelNumber = levelIndex + 1;
+        var tier = levelNumber <= 9 ? 0 : levelNumber <= 19 ? 1 : 2;
+        var sideSkin = skins[tier];
+        var middleSkin = skins[Math.Min(tier + 1, skins.Length - 1)];
+        for (var i = 0; i < MonsterCentersX.Length; i++)
+        {
+            var isMiddle = i == 1;
+            var skin = isMiddle ? middleSkin : sideSkin;
+            monsters.Add(new Monster
+            {
+                CenterX = MonsterCentersX[i],
+                IsElite = isMiddle,
+                Image = skin.Image,
+                ImgW = skin.ImgW,
+                ImgH = skin.ImgH,
+                Attack = isMiddle ? midAtk : sideAtk,
+                MaxHp = isMiddle ? midHp : sideHp,
+                Hp = isMiddle ? midHp : sideHp,
+            });
+        }
+    }
+
+
+    /// <summary>主线单关通关金币：第 1 章 1-1 起 300、第 2 章 2-1 起 2000，之后都是每关 +100；其他章节暂为 0。</summary>
+    internal static long GetLevelCoinReward()
+    {
+        return chapter switch
+        {
+            1 => ChapterOneBaseCoinReward + ChapterOneCoinStep * levelIndex,
+            2 => ChapterTwoBaseCoinReward + ChapterOneCoinStep * levelIndex,
+            _ => 0L,
+        };
+    }
+
+
+    /// <summary>击败单只怪物的金币：本关通关奖励的 20%，上下浮动 10%。</summary>
     internal static long GetMonsterKillCoinReward()
     {
         // 无尽矿坑只掉金币：第 1 关每只 100，之后每关递增 50%。
@@ -164,12 +235,12 @@ internal static class EnemySystem
             return GetMineDungeonCoinReward();
         }
 
-        if (chapter != 1)
+        var levelReward = GetLevelCoinReward();
+        if (levelReward <= 0L)
         {
             return 0L;
         }
 
-        var levelReward = ChapterOneBaseCoinReward + ChapterOneCoinStep * levelIndex;
         var baseReward = levelReward * ChapterOneKillRewardRatio;
         var factor = 1.0 + (CoinRandom.NextDouble() * 2.0 - 1.0) * ChapterOneKillRewardVariance;
         return Math.Max(1L, (long)Math.Round(baseReward * factor, MidpointRounding.AwayFromZero));
@@ -214,6 +285,17 @@ internal static class EnemySystem
             return;
         }
 
+        // 记录本关最短通关时长（毫秒）：从本关加载到怪物全灭，只保留最快一次。
+        var clearElapsedMs = Environment.TickCount64 - levelClearTimerStartMs;
+        if (clearElapsedMs > 0)
+        {
+            var clearFlag = chapter * 100 + levelIndex;
+            if (!fastestClearMs.TryGetValue(clearFlag, out var bestClearMs) || clearElapsedMs < bestClearMs)
+            {
+                fastestClearMs[clearFlag] = clearElapsedMs;
+            }
+        }
+
         // 通关即视为到达，下一关解锁，即便当前处于上锁循环也能用右箭头前进。
         if (chapter == 1)
         {
@@ -225,36 +307,58 @@ internal static class EnemySystem
         }
 
         // 记录通关 + 检查皮肤解锁条件。
+        var levelFlag = chapter * 100 + levelIndex;
+        var firstClear = !clearedLevelFlags.Contains(levelFlag);
         TryRecordLevelClear(chapter, levelIndex);
 
-        // 第 1 章 1-7 起，每次通关随机掉落 1 个碎片（三选一）。
-        if (chapter == 1 && levelIndex >= 6)
+        // 碎片掉落：第 1 章 1-7 起；第 2 章所有关卡都掉。只掉本池里已获得的武器。
+        if (chapter >= 1 && (chapter != 1 || levelIndex >= 6))
         {
             TryDropRandomShard();
         }
 
-        if (firstClearedLevels.Contains(levelIndex))
-        {
-            TrySave();
-            return;
-        }
+        // 每次通关 10% 概率掉落本关武器池中尚未获得的一件；2-1 首通必掉森源长弓。
+        TryDropWeaponOnClear(firstClear);
 
-        firstClearedLevels.Add(levelIndex);
-        // 关卡编号（1 起）尾号为 5 或 0：1-5、1-10、1-15……
-        if ((levelIndex + 1) % 5 == 0)
+        // 突破水晶按累计通关数发放：从第 1 章起，每通过 5 关获得 1 个，重复通关不再重复发放。
+        if (firstClear && chapter >= 1)
         {
-            amplifyCrystalCount += 1;
-            amplifyGainAmount = 1;
-            amplifyGainShownMs = Environment.TickCount64;
+            var clearedMainLevels = clearedLevelFlags.Count(flag => flag / 100 >= 1);
+            var milestones = clearedMainLevels / 5;
+            if (milestones > crystalMilestones)
+            {
+                var gain = milestones - crystalMilestones;
+                crystalMilestones = milestones;
+                amplifyCrystalCount += gain;
+                amplifyGainAmount = gain;
+                amplifyGainShownMs = Environment.TickCount64;
+            }
         }
         TrySave();
     }
 
 
-    /// <summary>三选一：剑/杖/手枪，随机给 +1 碎片。</summary>
+    /// <summary>本关所属章节的武器掉落池；未设计的章节为空池。</summary>
+    internal static Equipment[] GetChapterWeaponPool()
+    {
+        return chapter switch
+        {
+            1 => ChapterOneWeaponPool,
+            2 => ChapterTwoWeaponPool,
+            _ => Array.Empty<Equipment>(),
+        };
+    }
+
+
+    /// <summary>碎片掉落：只掉「本池中已获得的武器」；第 1 章到 1-7 时三件已齐，与改动前一致。</summary>
     internal static void TryDropRandomShard()
     {
-        var pool = new[] { NoviceSword, MagicWand, Pistol };
+        var pool = GetChapterWeaponPool().Where(weapon => ownedEquipment.Contains(weapon)).ToArray();
+        if (pool.Length == 0)
+        {
+            return;
+        }
+
         var pick = pool[CoinRandom.Next(pool.Length)];
         weaponShardCounts[pick.Id] = weaponShardCounts.TryGetValue(pick.Id, out var c) ? c + 1 : 1;
 
@@ -262,6 +366,36 @@ internal static class EnemySystem
         shardDropWeapon = pick;
         shardDropShownMs = Environment.TickCount64;
         TrySave();
+    }
+
+
+    /// <summary>通关武器掉落：2-1 首通必掉森源长弓；其余关卡每次通关 10% 概率掉本池未获得的武器。</summary>
+    internal static void TryDropWeaponOnClear(bool firstClear)
+    {
+        var pool = GetChapterWeaponPool();
+        if (pool.Length == 0)
+        {
+            return;
+        }
+
+        if (chapter == 2 && levelIndex == 0 && firstClear && !ownedEquipment.Contains(AncientBow))
+        {
+            GrantWeaponDrop(AncientBow);
+            return;
+        }
+
+        if (WeaponDropRandom.NextDouble() >= WeaponDropChance)
+        {
+            return;
+        }
+
+        var unowned = pool.Where(weapon => !ownedEquipment.Contains(weapon)).ToArray();
+        if (unowned.Length == 0)
+        {
+            return;
+        }
+
+        GrantWeaponDrop(unowned[WeaponDropRandom.Next(unowned.Length)]);
     }
 
 
@@ -285,10 +419,10 @@ internal static class EnemySystem
         {
             return;
         }
-        // 未到达过的关卡不允许通过箭头进入；副本以已通过的最高层为上限。
+        // 未到达过的关卡不允许通过箭头进入；副本以已通过的最高层为上限，主线按当前章节进度。
         var selectableLimit = isMineDungeon
             ? Math.Max(mineDungeonLevel, levelIndex)
-            : maxUnlockedLevel;
+            : ChapterUnlockedIndex;
         if (next == baseIndex || next > selectableLimit)
         {
             return;
@@ -321,6 +455,9 @@ internal static class EnemySystem
         levelSwitchQueued = false;
         attackTarget = null;
         attackImpactApplied = false;
+        poisonTickAtMs = 0;
+        playerBuffStartedMs.Clear();
+        nextPlayerBuffStartMs = 0L;
         // 已经在退场时只更新目标关卡，避免连续点击不断重置退场动画。
         if (phase != Phase.MonsterExit)
         {
@@ -442,20 +579,18 @@ internal static class EnemySystem
                 // 血条下方显示：攻击 / 剩余血量。
                 DrawText(target, monster.Attack + "/" + monster.Hp, monster.CenterX + shakeX, barY + 38f, 24f, Muted);
 
-                // 玩家点击指定的目标：怪物上方显示向下的三角箭头。
+                // 玩家点击指定的目标：怪物上方显示向下的箭头（新箭头素材，按原比例缩放）。
                 if (monster == markedTarget)
                 {
                     const float markerWidth = 64f;
-                    const float markerHeight = 44f;
+                    const float markerHeight = 46f;
                     var markerBottom = MonsterCenterY - renderH / 2f + dropOffset - 16f;
-                    target.FillPaint = InkPaint;
-                    target.FillTriangle(
+                    target.DrawImage(
+                        MarkedTargetArrow,
                         monster.CenterX + shakeX - markerWidth / 2f,
                         markerBottom - markerHeight,
-                        monster.CenterX + shakeX + markerWidth / 2f,
-                        markerBottom - markerHeight,
-                        monster.CenterX + shakeX,
-                        markerBottom);
+                        markerWidth,
+                        markerHeight);
                 }
             }
             else
@@ -471,15 +606,10 @@ internal static class EnemySystem
     }
 
 
-    /// <summary>受击后的横向衰减震动。</summary>
+    /// <summary>受击后的横向衰减震动（按每只怪物各自的受击时间）。</summary>
     internal static float GetMonsterShakeOffset(Monster monster, long nowMs)
     {
-        if (monster != hitMonster)
-        {
-            return 0f;
-        }
-
-        var elapsed = nowMs - hitShakeStartedMs;
+        var elapsed = nowMs - monster.HitShakeStartedMs;
         if (elapsed < 0 || elapsed >= HitShakeDurationMs)
         {
             return 0f;

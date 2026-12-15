@@ -15,21 +15,56 @@ using static UISystem;
 /// <summary>CanvasGame 拆分出的职责模块（方法体逐字搬运，行为不变）。</summary>
 internal static class GameTool
 {
-    internal static int GetLevelUpCost() => playerUpgradeLevel / 5 + 1;
-    // 升阶消耗碎片计算：G=武器品阶，L=人物等级。
+    // FormatNumber 的换算单位：下标即除 10000 的次数。
+    private static readonly string[] NumberUnits = { "", "万", "亿", "兆", "京" };
 
+    // 升级消耗突破水晶：展示等级 5 起每 5 级 +1（1~4 级 1 个，5~9 级 2 个，10~14 级 3 个）。
+    internal static int GetLevelUpCost() => (playerUpgradeLevel + 1) / 5 + 1;
+
+    /// <summary>累计升级消耗的突破水晶数：第 k 次升级（0 起）消耗 (k+1)/5+1 个。</summary>
+    internal static long TotalLevelUpCrystalsSpent(int upgrades)
+    {
+        if (upgrades <= 0) return 0;
+        long q = upgrades / 5;
+        long r = upgrades % 5;
+        return upgrades + 5 * q * (q - 1) / 2 + q + q * r;
+    }
+
+    /// <summary>角色升级累计消耗的水晶数（按当前升级次数推导）。</summary>
+    internal static long LevelUpCrystalsSpent => TotalLevelUpCrystalsSpent(playerUpgradeLevel);
+
+    /// <summary>角色升级加成乘数：每消耗 1 个突破水晶 +10% 总属性（累加）。</summary>
+    internal static float LevelBonusMultiplier => 1f + LevelUpCrystalsSpent * 0.1f;
+    // 升阶消耗碎片：以人物实时等级 L 为基准，每高一级 ×10（G=L-2→1、G=L-1→10、G=L→100、G>L 继续 ×10），下限 1。
     internal static int GetGradeUpCost(int weaponGrade)
     {
-        var L = PlayerLevel;
-        var G = weaponGrade;
-        if (G < L - 1) return 1;
-        if (G == L - 1) return 10;
-        if (G == L) return 100;
-        // G > L：每高一级 ×10 → 10^(G-L+2)
-        return (int)Math.Pow(10, G - L + 2);
+        var exp = weaponGrade - PlayerDisplayLevel + 2;
+        if (exp <= 0) return 1;
+        if (exp >= 10) return int.MaxValue; // 10^10 起超出 int 范围，饱和处理
+        return (int)Math.Pow(10, exp);
     }
 
     internal static float ClampMapScroll(float v) => Math.Clamp(v, MaxMapScroll, 0f);
+
+    /// <summary>读取平台账号的用户 ID 与显示名；当前环境没有平台账号时返回 false。</summary>
+    internal static bool TryGetPlatformUser(out long userId, out string? userName)
+    {
+        userId = 0;
+        userName = null;
+        try
+        {
+            var user = GameCore.PlayerAndUsers.Player.LocalPlayer?.User;
+            if (user is null) return false;
+            userId = user.UserId;
+            userName = user.Name;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Game.Logger.LogWarning("读取平台账号失败: " + ex.Message);
+            return false;
+        }
+    }
 
     // 设置项：跳过宝箱动画，直接展示奖励入包。
 
@@ -222,8 +257,41 @@ internal static class GameTool
     }
 
 
-    internal static void DrawTextRight(Canvas target, string text, float rightX, float y, float fontSize, Color color)
+    /// <summary>
+    /// 左对齐绘制文本：按实测宽度把 Center 对齐换算成左边缘。
+    /// 引擎在 Left 对齐时仍把 x 当文本中心，所以不能直接用 Left 拼接多段文字。
+    /// </summary>
+    internal static void DrawTextLeft(Canvas target, string text, float leftX, float y, float fontSize, Color color)
     {
+        if (fontId < 0)
+        {
+            return;
+        }
+
+        target.FontFaceId(fontId);
+        target.FontSize = fontSize;
+        target.TextAlign = TextAlign.Center | TextAlign.Middle;
+        target.FillPaint = color;
+        var advance = target.MeasureText(0f, 0f, text).advance;
+        target.DrawText(leftX + advance / 2f, y, text);
+    }
+
+
+    /// <summary>测量文本在设计坐标下的宽度，用于让图标/文字按实际宽度排布。</summary>
+    internal static float MeasureTextWidth(Canvas target, string text, float fontSize)
+    {
+        if (fontId < 0)
+        {
+            return 0f;
+        }
+
+        target.FontFaceId(fontId);
+        target.FontSize = fontSize;
+        return target.MeasureText(0f, 0f, text).advance;
+    }
+
+
+    internal static void DrawTextRight(Canvas target, string text, float rightX, float y, float fontSize, Color color)    {
         if (fontId < 0)
         {
             return;
@@ -245,16 +313,15 @@ internal static class GameTool
             return value.ToString();
         }
 
-        string[] units = { "", "万", "亿", "兆", "京" };
         var scaled = (double)value;
         var unit = 0;
-        while (scaled >= 10000 && unit < units.Length - 1)
+        while (scaled >= 10000 && unit < NumberUnits.Length - 1)
         {
             scaled /= 10000;
             unit++;
         }
 
-        return scaled.ToString("0.##") + units[unit];
+        return scaled.ToString("0.##") + NumberUnits[unit];
     }
 }
 #endif

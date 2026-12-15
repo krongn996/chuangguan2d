@@ -16,6 +16,97 @@ using static UISystem;
 internal static class EffectSystem
 {
 
+    /// <summary>在人物胸口绘制效果装备图标：淡入 160ms、常亮 80ms、淡出 240ms，相邻动画错开并重叠。</summary>
+    internal static void DrawPlayerBuffAnimations(Canvas target, long nowMs)
+    {
+        if (playerBuffStartedMs.Count == 0)
+        {
+            return;
+        }
+
+        var offset = GetPlayerOffset(nowMs);
+        var walkBob = phase == Phase.Walking
+            ? MathF.Sin(GetWalkProgress(nowMs) * MathF.PI * 6f) * 14f
+            : 0f;
+        var centerX = PlayerCenterX + offset.X;
+        var centerY = PlayerImageY + PlayerImageHeight * 0.43f + PlayerBuffMaxSize * 0.1f + offset.Y + walkBob;
+
+        foreach (var entry in playerBuffStartedMs.OrderBy(entry => entry.Value))
+        {
+            var elapsed = nowMs - entry.Value;
+            if (elapsed < 0 || elapsed >= PlayerBuffDurationMs)
+            {
+                continue;
+            }
+
+            var weapon = equippedSlots.FirstOrDefault(item => item is not null && item.Id == entry.Key);
+            if (weapon is null)
+            {
+                continue;
+            }
+
+            GameCore.ResourceType.Image buffImage;
+            float sourceWidth;
+            float sourceHeight;
+            if (weapon == LoneWolfRing)
+            {
+                buffImage = WolfBuffImage;
+                sourceWidth = 632f;
+                sourceHeight = 666f;
+            }
+            else if (weapon == VenomSac)
+            {
+                buffImage = SnakeBuffImage;
+                sourceWidth = 604f;
+                sourceHeight = 632f;
+            }
+            else if (weapon == AncientHeart)
+            {
+                buffImage = TreeBuffImage;
+                sourceWidth = 717f;
+                sourceHeight = 700f;
+            }
+            else if (weapon == ThornGauntlet)
+            {
+                buffImage = ThornBuffImage;
+                sourceWidth = 646f;
+                sourceHeight = 668f;
+            }
+            else
+            {
+                continue;
+            }
+
+            float alpha;
+            if (elapsed < PlayerBuffFadeInMs)
+            {
+                alpha = SmoothStep(elapsed / (float)PlayerBuffFadeInMs);
+            }
+            else if (elapsed < PlayerBuffFadeInMs + PlayerBuffHoldMs)
+            {
+                alpha = 1f;
+            }
+            else
+            {
+                alpha = 1f - SmoothStep((elapsed - PlayerBuffFadeInMs - PlayerBuffHoldMs) / (float)PlayerBuffFadeOutMs);
+            }
+
+            if (alpha <= 0f)
+            {
+                continue;
+            }
+
+            var scale = Math.Min(PlayerBuffMaxSize / sourceWidth, PlayerBuffMaxSize / sourceHeight);
+            var width = sourceWidth * scale;
+            var height = sourceHeight * scale;
+            target.SaveState();
+            target.Alpha = alpha;
+            target.DrawImage(buffImage, centerX - width / 2f, centerY - height / 2f, width, height);
+            target.RestoreState();
+        }
+    }
+
+
     /// <summary>点击后奖励缩小飞入对应位置：新手剑飞入左上装备位，金币飞入右上角计数。</summary>
     internal static void DrawItemFly(Canvas target, long nowMs)
     {
@@ -194,7 +285,7 @@ internal static class EffectSystem
 
             DrawText(
                 target,
-                "-" + damage.Value,
+                (damage.IsHeal ? "+" : "-") + damage.Value,
                 damage.X,
                 damage.Y - DamageNumberRise * t,
                 46f,

@@ -15,7 +15,7 @@ using static UISystem;
 /// <summary>CanvasGame 拆分出的职责模块（方法体逐字搬运，行为不变）。</summary>
 internal static class PlayerSystem
 {
-    internal static bool CanGradeUp(Equipment weapon)
+    internal static bool CanGradeUp(Equipment? weapon)
     {
         return weapon != null &&
                weaponShardCounts.TryGetValue(weapon.Id, out var n) &&
@@ -34,8 +34,129 @@ internal static class PlayerSystem
         return true;
     }
 
+    internal static bool CanInfuse(Equipment? weapon)
+    {
+        return weapon != null &&
+               weapon.Grade > 0 &&
+               weapon.InfusionLevel < weapon.Grade &&
+               weaponShardCounts.TryGetValue(weapon.Id, out var n) &&
+               n >= InfusionCost;
+    }
 
-    /// <summary>死亡弹窗：重新挑战当前关 / 返回上一关 / 打开强化面板。</summary>
+    /// <summary>自动注灵最小未满阶；溢出可进入下一阶，达到装备当前品阶后丢弃溢出。</summary>
+    internal static bool TryInfuse(Equipment? weapon)
+    {
+        if (weapon == null || !CanInfuse(weapon)) return false;
+
+        weaponShardCounts[weapon.Id] -= InfusionCost;
+        // 进度条动画起点取当前显示值，连续点击时不会从旧值跳回。
+        var animGrade = weapon.InfusionLevel + 1;
+        var animFrom = GetInfusionDisplayPercent(animGrade, weapon.InfusionPercent);
+        var animStartLevel = weapon.InfusionLevel;
+        var currentTenths = Math.Clamp(
+            (int)Math.Round(weapon.InfusionPercent * 10f, MidpointRounding.AwayFromZero),
+            0, 999);
+        var gainTenths = InfusionRandom.Next(InfusionMinGainTenths, InfusionMaxGainTenths + 1);
+        var totalTenths = currentTenths + gainTenths;
+        if (totalTenths >= 1000)
+        {
+            weapon.InfusionLevel += 1;
+            weapon.InfusionPercent = weapon.InfusionLevel >= weapon.Grade
+                ? 0f
+                : (totalTenths - 1000) / 10f;
+        }
+        else
+        {
+            weapon.InfusionPercent = totalTenths / 10f;
+        }
+
+        // 本阶增长到新百分比；溢出到下一阶时本阶直接涨到 100%。
+        infusionAnimGrade = animGrade;
+        infusionAnimFrom = animFrom;
+        infusionAnimTo = weapon.InfusionLevel > animStartLevel ? 100f : weapon.InfusionPercent;
+        infusionAnimStartMs = Environment.TickCount64;
+
+        RecalculatePlayerStats();
+        TrySave();
+        return true;
+    }
+
+    /// <summary>快速注灵：连续注灵直到当前目标阶注满 100%（或碎片不足）。返回本次注灵次数。</summary>
+    internal static int TryRapidInfuse(Equipment? weapon)
+    {
+        if (weapon == null) return 0;
+        // 目标阶注满时 InfusionLevel 会 +1，即到达停止条件。
+        var startLevel = weapon.InfusionLevel;
+        var animFrom = GetInfusionDisplayPercent(startLevel + 1, weapon.InfusionPercent);
+        var count = 0;
+        while (weapon.InfusionLevel == startLevel && CanInfuse(weapon) && count < 100)
+        {
+            if (!TryInfuse(weapon)) break;
+            count++;
+        }
+
+        if (count > 0)
+        {
+            // 整段连续注灵合成一次动画：起始阶从点击时的显示值涨到最终值。
+            infusionAnimGrade = startLevel + 1;
+            infusionAnimFrom = animFrom;
+            infusionAnimTo = weapon.InfusionLevel > startLevel ? 100f : weapon.InfusionPercent;
+            infusionAnimStartMs = Environment.TickCount64;
+        }
+        return count;
+    }
+
+
+    /// <summary>读取平台账号 ID 与用户名；取不到时用本地生成的 ID 兜底，保证昵称与 ID 始终有值。</summary>
+    internal static void EnsurePlayerIdentity()
+    {
+        if (playerUserId <= 0 || string.IsNullOrWhiteSpace(playerNickname))
+        {
+            if (GameTool.TryGetPlatformUser(out var platformId, out var platformName))
+            {
+                if (playerUserId <= 0 && platformId > 0)
+                {
+                    playerUserId = platformId;
+                }
+                if (string.IsNullOrWhiteSpace(playerNickname) && !string.IsNullOrWhiteSpace(platformName))
+                {
+                    playerNickname = platformName!.Trim();
+                }
+            }
+        }
+
+        if (playerUserId <= 0)
+        {
+            // 平台账号不可用时用本地 ID，保证展示稳定且不会每次启动都变。
+            playerUserId = 800000000L + Environment.TickCount64 % 99999999L;
+        }
+        if (string.IsNullOrWhiteSpace(playerNickname))
+        {
+            playerNickname = "玩家" + PlayerIdSuffix;
+        }
+    }
+
+    /// <summary>首次改名免费，之后每次消耗 100 钻石；昵称为空或缺少钻石时返回 false。</summary>
+    internal static bool TryRenamePlayer(string? newName)
+    {
+        var name = (newName ?? "").Trim();
+        if (name.Length == 0) return false;
+        if (name.Length > NicknameMaxLength) name = name[..NicknameMaxLength];
+        // 名字没变化时不扣费、也不消耗免费次数。
+        if (name == PlayerNickname) return true;
+        if (nicknameFreeChangeUsed)
+        {
+            if (diamondCount < NicknameChangeCost) return false;
+            diamondCount -= NicknameChangeCost;
+        }
+        nicknameFreeChangeUsed = true;
+        playerNickname = name;
+        TrySave();
+        return true;
+    }
+
+
+    /// <summary>死亡弹窗：重新挑战当前关 / 返回上一关 / 打开个人信息 / 打开强化面板。</summary>
     internal static void HandleDeadPressed(float x, float y)
     {
         for (var i = 0; i < DeadButtonTexts.Length; i++)
@@ -57,6 +178,11 @@ internal static class PlayerSystem
             else if (i == 1)
             {
                 ReturnToPreviousLevel();
+            }
+            else if (i == 2)
+            {
+                // 关闭个人信息后仍停留在死亡弹窗。
+                OpenProfile();
             }
             else
             {
@@ -91,6 +217,9 @@ internal static class PlayerSystem
         usedThisCycle.Clear();
         boltTargets.Clear();
         attackWeapon = null;
+        poisonTickAtMs = 0;
+        playerBuffStartedMs.Clear();
+        nextPlayerBuffStartMs = 0L;
         markedTarget = null;
         markedMonsterIndex = -1;
         weaponCursor = 0;
@@ -98,6 +227,9 @@ internal static class PlayerSystem
         dragActive = false;
         dragFromProfile = false;
         weaponInfoSlot = -1;
+        weaponInfoWeapon = null;
+        backpackItemInfoKind = -1;
+        backpackItemInfoWeapon = null;
         weaponPickerSlot = -1;
         damageNumbers.Clear();
         rewardKind = RewardKind.None;
@@ -107,6 +239,17 @@ internal static class PlayerSystem
         diamondCount = 0;
         crystalCount = 0;
         playerUpgradeLevel = 0;
+        playerNickname = "";
+        playerUserId = 0;
+        nicknameFreeChangeUsed = false;
+        CloseNicknamePopup();
+        // 邮件与兑换码记录属于账号数据，新档一并清空。
+        mails.Clear();
+        redeemedCodes.Clear();
+        mailOpen = false;
+        mailDragging = false;
+        mailScrollOffset = 0f;
+        CloseRedeemPopup();
         weaponShardCounts.Clear();
         // 所有武器强化等级一次性清回初始值（避免新增武器时漏加）。
         foreach (var w in AllWeapons)
@@ -114,6 +257,8 @@ internal static class PlayerSystem
             w.EnhanceLevel = 0;
             w.EnhanceCost = EnhanceBaseCost;
             w.Grade = 0;
+            w.InfusionLevel = 0;
+            w.InfusionPercent = 0f;
         }
         enhanceGuideDone = false;
         levelLocked = false;
@@ -126,13 +271,18 @@ internal static class PlayerSystem
         avatarPickerOpen = false;
         enhanceOpen = false;
         enhanceSelectedWeapon = null;
+        infusionAnimGrade = -1;
+        infusionRowFirstGrade = -1;
+        infusionRowWeaponId = -1;
+        infusionRowScrollStartMs = 0L;
         enhanceSelectedMultiplier = 1;
         enhanceMultiplierExpanded = false;
         amplifyOpen = false;
         amplifyCrystalCount = 0;
         amplifyGainAmount = 0;
         Array.Clear(slotAmplifyLevels);
-        firstClearedLevels.Clear();
+        crystalMilestones = 0;
+        fastestClearMs.Clear();
         settingsOpen = false;
         mapOpen = false;
         mapDragging = false;
@@ -143,6 +293,8 @@ internal static class PlayerSystem
         playerAttack = BasePlayerAttack;
         playerMaxHp = BasePlayerMaxHp;
         playerHp = BasePlayerMaxHp;
+        // 新档也要立刻拥有昵称与 ID，避免第一次存档写入空值。
+        EnsurePlayerIdentity();
     }
 
     // ========== 皮肤解锁 ==========
@@ -205,6 +357,24 @@ internal static class PlayerSystem
     }
 
 
+    /// <summary>通关掉落武器：加入背包，并自动装到空槽位；没有空槽则只进背包。</summary>
+    internal static void GrantWeaponDrop(Equipment weapon)
+    {
+        if (!ownedEquipment.Contains(weapon))
+        {
+            ownedEquipment.Add(weapon);
+        }
+
+        var alreadyEquipped = Array.IndexOf(equippedSlots, weapon) >= 0;
+        if (!alreadyEquipped && equippedSlots.Any(slot => slot is null))
+        {
+            EquipWeaponToFirstEmptySlot(weapon);
+        }
+
+        TrySave();
+    }
+
+
     /// <summary>将指定武器放到指定槽位；若已有其他武器在该槽，先移走它；目标武器若在其他槽则先移除原位置。</summary>
     internal static void EnsureSlot(int slot, Equipment weapon)
     {
@@ -228,13 +398,16 @@ internal static class PlayerSystem
     }
 
 
-    /// <summary>把武器装备到指定槽位；若该武器已在其他槽位，先从原槽位移除。</summary>
+    /// <summary>
+    /// 把武器装备到指定槽位；若该武器已装备在其他槽位，则与目标槽位的武器交换位置
+    /// （目标槽位为空时等同于移动）。
+    /// </summary>
     internal static void EquipWeapon(Equipment weapon, int slotIndex)
     {
         var existing = Array.IndexOf(equippedSlots, weapon);
-        if (existing >= 0)
+        if (existing >= 0 && existing != slotIndex)
         {
-            equippedSlots[existing] = null;
+            equippedSlots[existing] = equippedSlots[slotIndex];
         }
 
         equippedSlots[slotIndex] = weapon;
@@ -283,6 +456,9 @@ internal static class PlayerSystem
         }
 
         (equippedSlots[from], equippedSlots[to]) = (equippedSlots[to], equippedSlots[from]);
+        // 增幅按槽位生效，交换后攻/血会变，必须重算面板数据。
+        RecalculatePlayerStats();
+        playerHp = Math.Min(playerHp, playerMaxHp);
         usedThisCycle.Clear();
         TrySave();
     }
@@ -304,12 +480,30 @@ internal static class PlayerSystem
             maxHp += GetEffectiveMaxHpBonus(weapon, i);
         }
 
-        // 角色升级加成：每级 +10% 总属性（乘算，与武器/强化加成叠加）。
-        if (playerUpgradeLevel > 0)
+        // 未装备的装备按 10% 属性计入主角面板（增幅只对已装备生效）。
+        foreach (var weapon in ownedEquipment)
         {
-            var mult = 1f + playerUpgradeLevel * 0.1f;
-            attack = (int)Math.Round(attack * mult);
-            maxHp = (int)Math.Round(maxHp * mult);
+            if (Array.IndexOf(equippedSlots, weapon) >= 0)
+            {
+                continue;
+            }
+
+            attack += (int)Math.Round(weapon.EffectiveAttackBonus * UnequippedStatRatio);
+            maxHp += (int)Math.Round(weapon.EffectiveMaxHpBonus * UnequippedStatRatio);
+        }
+
+        // 角色升级加成：每消耗 1 个突破水晶 +10% 总属性（累加，与武器/强化/增幅乘算）。
+        var levelMult = LevelBonusMultiplier;
+        if (levelMult != 1f)
+        {
+            attack = (int)Math.Round(attack * levelMult);
+            maxHp = (int)Math.Round(maxHp * levelMult);
+        }
+
+        // 孤狼之戒（先机）：临时攻击加成只在本次先机效果生效期间有效。
+        if (HasEffectBuff(LoneWolfRing))
+        {
+            attack = (int)Math.Round(attack * (1f + LoneWolfAttackRatio), MidpointRounding.AwayFromZero);
         }
 
         playerAttack = attack;
@@ -399,10 +593,17 @@ internal static class PlayerSystem
         // EnhanceCost 字段不再作为核心数据源，不更新。下一次计算完全由 EnhanceLevel 反推。
         target.EnhanceCost = GetCostForLevel(target.EnhanceLevel); // 仅同步为展示用
         var wasEquipped = equippedSlots.Contains(target);
+        var oldMaxHp = playerMaxHp;
         RecalculatePlayerStats();
-        if (wasEquipped)
+        // 回血取实际最大生命的增量（已含品阶、注灵、槽位增幅），
+        // 不再用基础 MaxHpBonus，避免强化后回血比面板上限少一截。
+        if (wasEquipped && playerMaxHp > oldMaxHp)
         {
-            playerHp = Math.Min(playerMaxHp, playerHp + target.MaxHpBonus * actual);
+            playerHp = Math.Min(playerMaxHp, playerHp + (playerMaxHp - oldMaxHp));
+        }
+        else
+        {
+            playerHp = Math.Min(playerHp, playerMaxHp);
         }
         enhanceSelectedWeapon = target;
 
@@ -515,9 +716,9 @@ internal static class PlayerSystem
                 (MonsterCenterY - PlayerCenterY) * strength);
         }
 
-        if (attackWeapon == MagicWand || attackWeapon == Pistol)
+        if (attackWeapon.Range != EquipRange.Melee)
         {
-            // 远程武器在原地施法/射击，主角保持不动。
+            // 远程装备（法杖/手枪/牙刃/长弓/效果装备）主角原地施放，不做冲锋位移。
             return default;
         }
 
